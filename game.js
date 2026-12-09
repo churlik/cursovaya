@@ -8,7 +8,6 @@ function resize() {
     initCheckpoints();
 }
 window.addEventListener('resize', resize);
-resize();
 
 // ===== Параметры трассы =====
 const track = {
@@ -342,6 +341,6 @@ function loop() {
     requestAnimationFrame(loop);
 }
 
+resize();
 resetCar();
-initCheckpoints();
 requestAnimationFrame(loop);

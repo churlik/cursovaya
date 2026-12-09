@@ -5,6 +5,7 @@ const ctx = canvas.getContext('2d');
 function resize() {
     canvas.width = window.innerWidth;
     canvas.height = window.innerHeight;
+    initCheckpoints();
 }
 window.addEventListener('resize', resize);
 resize();
@@ -68,6 +69,73 @@ function resetCar() {
     car.speed = 0;
 }
 
+// ===== Контрольные точки =====
+const checkpoints = [
+    { x: 0, y: 0, id: 1 },
+    { x: 0, y: 0, id: 2 },
+    { x: 0, y: 0, id: 3 },
+];
+
+let nextCheckpointIndex = 0;
+let checkpointsPassed = 0;
+
+function initCheckpoints() {
+    const { cx, cy, L, R } = getTrackCenter();
+    checkpoints[0].x = cx + L / 2 + R;
+    checkpoints[0].y = cy;
+    checkpoints[1].x = cx;
+    checkpoints[1].y = cy + R;
+    checkpoints[2].x = cx - L / 2 - R;
+    checkpoints[2].y = cy;
+}
+
+function updateCheckpoints() {
+    if (nextCheckpointIndex >= checkpoints.length) return;
+    
+    const cp = checkpoints[nextCheckpointIndex];
+    const dist = Math.hypot(car.x - cp.x, car.y - cp.y);
+    
+    if (dist < 25) {
+        checkpointsPassed++;
+        nextCheckpointIndex++;
+    }
+}
+
+function drawCheckpoints() {
+    checkpoints.forEach((cp, index) => {
+        ctx.save();
+        ctx.translate(cp.x, cp.y);
+        
+        let color = '#95a5a6';
+        let size = 15;
+        
+        if (index < nextCheckpointIndex) {
+            color = '#27ae60';
+            size = 12;
+        } else if (index === nextCheckpointIndex) {
+            color = '#f1c40f';
+            size = 18;
+        }
+        
+        ctx.fillStyle = color;
+        ctx.beginPath();
+        ctx.arc(0, 0, size, 0, Math.PI * 2);
+        ctx.fill();
+        
+        ctx.strokeStyle = '#fff';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+        
+        ctx.fillStyle = '#fff';
+        ctx.font = 'bold 16px monospace';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(cp.id, 0, 0);
+        
+        ctx.restore();
+    });
+}
+
 // ===== Состояние игры =====
 const gameState = {
     status: 'waiting',
@@ -79,6 +147,8 @@ const gameState = {
 const startBtn = document.getElementById('startBtn');
 startBtn.addEventListener('click', () => {
     resetCar();
+    nextCheckpointIndex = 0;
+    checkpointsPassed = 0;
     gameState.status = 'running';
     gameState.startTime = performance.now();
     gameState.elapsed = 0;
@@ -144,6 +214,8 @@ function update() {
 
     car.x += Math.cos(car.angle) * car.speed;
     car.y += Math.sin(car.angle) * car.speed;
+
+    updateCheckpoints();
 }
 
 // ===== Отрисовка =====
@@ -242,10 +314,10 @@ function formatTime(seconds) {
 
 function drawHUD() {
     ctx.fillStyle = 'rgba(0, 0, 0, 0.6)';
-    ctx.fillRect(10, 10, 280, 100);
+    ctx.fillRect(10, 10, 280, 120);
     ctx.strokeStyle = '#fff';
     ctx.lineWidth = 1;
-    ctx.strokeRect(10, 10, 280, 100);
+    ctx.strokeRect(10, 10, 280, 120);
 
     ctx.fillStyle = '#f1c40f';
     ctx.font = 'bold 22px monospace';
@@ -255,18 +327,21 @@ function drawHUD() {
     ctx.font = '16px monospace';
     const kmh = Math.abs(car.speed * 20).toFixed(0);
     ctx.fillText(`Скорость: ${kmh} км/ч`, 22, 62);
-    ctx.fillText('WASD или ↑↓←→ направление', 22, 84);
-    ctx.fillText('Статус: ' + (gameState.status === 'running' ? 'ГОНКА' : 'ОЖИДАНИЕ'), 22, 104);
+    ctx.fillText(`Чекпоинты: ${checkpointsPassed}/3`, 22, 84);
+    ctx.fillText('WASD или ↑↓←→', 22, 106);
+    ctx.fillText('Статус: ' + (gameState.status === 'running' ? 'ГОНКА' : 'ОЖИДАНИЕ'), 22, 124);
 }
 
 // ===== Игровой цикл =====
 function loop() {
     update();
     drawTrack();
+    drawCheckpoints();
     drawCar();
     drawHUD();
     requestAnimationFrame(loop);
 }
 
 resetCar();
+initCheckpoints();
 requestAnimationFrame(loop);

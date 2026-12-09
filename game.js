@@ -68,30 +68,57 @@ function resetCar() {
     car.speed = 0;
 }
 
+// ===== Состояние игры =====
+const gameState = {
+    status: 'waiting',   // 'waiting' | 'running'
+    startTime: 0,
+    elapsed: 0,          // секунды
+};
+
+// ===== Кнопка Старт / Рестарт =====
+const startBtn = document.getElementById('startBtn');
+startBtn.addEventListener('click', () => {
+    resetCar();
+    gameState.status = 'running';
+    gameState.startTime = performance.now();
+    gameState.elapsed = 0;
+    startBtn.textContent = 'РЕСТАРТ';
+});
+
 // ===== Управление =====
 const keys = {};
 window.addEventListener('keydown', (e) => {
-    keys[e.key] = true;
-    if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.key)) {
+    keys[e.code] = true;
+    if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) {
         e.preventDefault();
     }
 });
 window.addEventListener('keyup', (e) => {
-    keys[e.key] = false;
+    keys[e.code] = false;
 });
 
 // ===== Физика =====
 function update() {
+    // Обновляем таймер
+    if (gameState.status === 'running') {
+        gameState.elapsed = (performance.now() - gameState.startTime) / 1000;
+    }
+
+    // Движение разрешено только после старта
+    if (gameState.status !== 'running') {
+        return;
+    }
+
     let targetDirX = 0;
     let targetDirY = 0;
 
-    if (keys['ArrowUp']) targetDirY -= 1;
-    if (keys['ArrowDown']) targetDirY += 1;
-    if (keys['ArrowLeft']) targetDirX -= 1;
-    if (keys['ArrowRight']) targetDirX += 1;
+    if (keys['ArrowUp'] || keys['KeyW']) targetDirY = -1;
+    if (keys['ArrowDown'] || keys['KeyS']) targetDirY = 1;
+    if (keys['ArrowLeft'] || keys['KeyA']) targetDirX = -1;
+    if (keys['ArrowRight'] || keys['KeyD']) targetDirX = 1;
 
     const magnitude = Math.hypot(targetDirX, targetDirY);
-    
+
     if (magnitude > 0) {
         targetDirX /= magnitude;
         targetDirY /= magnitude;
@@ -208,19 +235,34 @@ function drawCar() {
     ctx.restore();
 }
 
+function formatTime(seconds) {
+    const mins = Math.floor(seconds / 60);
+    const secs = Math.floor(seconds % 60);
+    const ms = Math.floor((seconds * 100) % 100);
+    return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}.${String(ms).padStart(2, '0')}`;
+}
+
 function drawHUD() {
     ctx.fillStyle = 'rgba(0, 0, 0, 0.6)';
-    ctx.fillRect(10, 10, 260, 70);
+    ctx.fillRect(10, 10, 280, 100);
     ctx.strokeStyle = '#fff';
     ctx.lineWidth = 1;
-    ctx.strokeRect(10, 10, 260, 70);
+    ctx.strokeRect(10, 10, 280, 100);
+
+    ctx.fillStyle = '#fff';
+    ctx.font = '16px monospace';
+
+    // Таймер
+    ctx.fillStyle = '#f1c40f';
+    ctx.font = 'bold 22px monospace';
+    ctx.fillText(`Время: ${formatTime(gameState.elapsed)}`, 22, 38);
 
     ctx.fillStyle = '#fff';
     ctx.font = '16px monospace';
     const kmh = Math.abs(car.speed * 20).toFixed(0);
-    ctx.fillText(`Скорость: ${kmh} км/ч`, 22, 34);
-    ctx.fillText('↑↓←→ направление', 22, 56);
-    ctx.fillText('удерживай для движения', 22, 74);
+    ctx.fillText(`Скорость: ${kmh} км/ч`, 22, 62);
+    ctx.fillText('WASD или ↑↓←→ направление', 22, 84);
+    ctx.fillText('Статус: ' + (gameState.status === 'running' ? 'ГОНКА' : 'ОЖИДАНИЕ'), 22, 104);
 }
 
 // ===== Игровой цикл =====
@@ -233,4 +275,3 @@ function loop() {
 }
 
 resetCar();
-loop();

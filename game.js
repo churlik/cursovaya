@@ -70,9 +70,9 @@ function resetCar() {
 
 // ===== Состояние игры =====
 const gameState = {
-    status: 'waiting',   // 'waiting' | 'running'
+    status: 'waiting',
     startTime: 0,
-    elapsed: 0,          // секунды
+    elapsed: 0,
 };
 
 // ===== Кнопка Старт / Рестарт =====
@@ -99,12 +99,10 @@ window.addEventListener('keyup', (e) => {
 
 // ===== Физика =====
 function update() {
-    // Обновляем таймер
     if (gameState.status === 'running') {
         gameState.elapsed = (performance.now() - gameState.startTime) / 1000;
     }
 
-    // Движение разрешено только после старта
     if (gameState.status !== 'running') {
         return;
     }
@@ -249,10 +247,6 @@ function drawHUD() {
     ctx.lineWidth = 1;
     ctx.strokeRect(10, 10, 280, 100);
 
-    ctx.fillStyle = '#fff';
-    ctx.font = '16px monospace';
-
-    // Таймер
     ctx.fillStyle = '#f1c40f';
     ctx.font = 'bold 22px monospace';
     ctx.fillText(`Время: ${formatTime(gameState.elapsed)}`, 22, 38);
@@ -275,3 +269,4 @@ function loop() {
 }
 
 resetCar();
+requestAnimationFrame(loop);

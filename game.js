@@ -1,346 +1,1025 @@
-// ===== Инициализация Canvas =====
-const canvas = document.getElementById('game');
-const ctx = canvas.getContext('2d');
+/* ============================================================
+   APEX — гоночная аркада с видом сверху
+   Логика сохранена: овальная трасса, границы дороги, замедление
+   на обочине, стрелки + WASD (KeyboardEvent.code), диагональ
+   без прироста скорости, последовательные контрольные точки.
+   ============================================================ */
+(() => {
+    'use strict';
 
-function resize() {
-    canvas.width = window.innerWidth;
-    canvas.height = window.innerHeight;
-    initCheckpoints();
-}
-window.addEventListener('resize', resize);
+    const TAU = Math.PI * 2;
 
-// ===== Параметры трассы =====
-const track = {
-    straightLength: 300,
-    radius: 150,
-    width: 80,
-};
-
-function getTrackCenter() {
-    return {
-        cx: canvas.width / 2,
-        cy: canvas.height / 2,
-        L: track.straightLength,
-        R: track.radius,
-        w: track.width,
+    // ---------- DOM ----------
+    const canvas = document.getElementById('game');
+    const ctx = canvas.getContext('2d');
+    const el = {
+        time: document.getElementById('timeValue'),
+        best: document.getElementById('bestValue'),
+        start: document.getElementById('startBtn'),
+        cp: document.getElementById('cpValue'),
+        pips: Array.from(document.querySelectorAll('#pips .pip')),
+        cpHint: document.getElementById('cpHint'),
+        sound: document.getElementById('soundBtn'),
+        speed: document.getElementById('speedValue'),
+        status: document.getElementById('statusValue'),
+        overlay: document.getElementById('finishOverlay'),
+        finishTime: document.getElementById('finishTime'),
+        finishBest: document.getElementById('finishBest'),
+        again: document.getElementById('againBtn')
     };
-}
 
-function distanceToTrackCenter(x, y) {
-    const { cx, cy, L, R } = getTrackCenter();
-    const halfL = L / 2;
+    // ---------- Палитра сцены ----------
+    const C = {
+        grassBase: '#2f6b34',
+        asphaltBase: '#39414b',
+        curbRed: '#d92b2b',
+        curbWhite: '#f2efe6',
+        line: '#f4efe6',
+        amber: '#ffc233',
+        green: '#3ddc84',
+        gray: '#5a6673',
+        blue: '#37b6ff',
+        red: '#ff4d3d'
+    };
 
-    if (x < cx - halfL) {
-        const dx = x - (cx - halfL);
-        const dy = y - cy;
-        return Math.abs(Math.hypot(dx, dy) - R);
-    } else if (x > cx + halfL) {
-        const dx = x - (cx + halfL);
-        const dy = y - cy;
-        return Math.abs(Math.hypot(dx, dy) - R);
-    } else {
-        const dyTop = Math.abs(y - (cy - R));
-        const dyBot = Math.abs(y - (cy + R));
-        return Math.min(dyTop, dyBot);
+    // ---------- Геометрия трассы (форма сохранена) ----------
+    const BASE = { L: 300, R: 150, w: 80, curb: 12 };
+    const track = { L: 300, R: 150, w: 80, curb: 12, s: 1 };
+    let viewW = 0, viewH = 0, dpr = 1;
+
+    function getTrackCenter() {
+        return { cx: viewW / 2, cy: viewH / 2, L: track.L, R: track.R, w: track.w };
     }
-}
 
-// ===== Автомобиль =====
-const car = {
-    x: 0,
-    y: 0,
-    angle: 0,
-    speed: 0,
-    width: 30,
-    height: 16,
-    maxSpeed: 5,
-    acceleration: 0.15,
-    friction: 0.98,
-    offRoadFriction: 0.90,
-    turnRate: 0.1,
-};
-
-function resetCar() {
-    const { cx, cy, R } = getTrackCenter();
-    car.x = cx;
-    car.y = cy - R;
-    car.angle = 0;
-    car.speed = 0;
-}
-
-// ===== Контрольные точки =====
-const checkpoints = [
-    { x: 0, y: 0, id: 1 },
-    { x: 0, y: 0, id: 2 },
-    { x: 0, y: 0, id: 3 },
-];
-
-let nextCheckpointIndex = 0;
-let checkpointsPassed = 0;
-
-function initCheckpoints() {
-    const { cx, cy, L, R } = getTrackCenter();
-    checkpoints[0].x = cx + L / 2 + R;
-    checkpoints[0].y = cy;
-    checkpoints[1].x = cx;
-    checkpoints[1].y = cy + R;
-    checkpoints[2].x = cx - L / 2 - R;
-    checkpoints[2].y = cy;
-}
-
-function updateCheckpoints() {
-    if (nextCheckpointIndex >= checkpoints.length) return;
-    
-    const cp = checkpoints[nextCheckpointIndex];
-    const dist = Math.hypot(car.x - cp.x, car.y - cp.y);
-    
-    if (dist < 25) {
-        checkpointsPassed++;
-        nextCheckpointIndex++;
-    }
-}
-
-function drawCheckpoints() {
-    checkpoints.forEach((cp, index) => {
-        ctx.save();
-        ctx.translate(cp.x, cp.y);
-        
-        let color = '#95a5a6';
-        let size = 15;
-        
-        if (index < nextCheckpointIndex) {
-            color = '#27ae60';
-            size = 12;
-        } else if (index === nextCheckpointIndex) {
-            color = '#f1c40f';
-            size = 18;
+    function distanceToTrackCenter(x, y) {
+        const { cx, cy, L, R } = getTrackCenter();
+        const halfL = L / 2;
+        if (x < cx - halfL) {
+            return Math.abs(Math.hypot(x - (cx - halfL), y - cy) - R);
         }
-        
-        ctx.fillStyle = color;
-        ctx.beginPath();
-        ctx.arc(0, 0, size, 0, Math.PI * 2);
-        ctx.fill();
-        
-        ctx.strokeStyle = '#fff';
-        ctx.lineWidth = 2;
-        ctx.stroke();
-        
-        ctx.fillStyle = '#fff';
-        ctx.font = 'bold 16px monospace';
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(cp.id, 0, 0);
-        
-        ctx.restore();
+        if (x > cx + halfL) {
+            return Math.abs(Math.hypot(x - (cx + halfL), y - cy) - R);
+        }
+        return Math.min(Math.abs(y - (cy - R)), Math.abs(y - (cy + R)));
+    }
+
+    // ---------- Автомобиль ----------
+    const car = {
+        x: 0, y: 0, angle: 0, speed: 0, steer: 0,
+        maxSpeed: 5, acceleration: 0.15,
+        friction: 0.98, offRoadFriction: 0.90, turnRate: 0.1
+    };
+
+    function carSize() {
+        return { L: 36 * track.s, W: 19 * track.s };
+    }
+
+    function resetCar() {
+        const { cx, cy, R } = getTrackCenter();
+        car.x = cx;
+        car.y = cy - R;
+        car.angle = 0;
+        car.speed = 0;
+        car.steer = 0;
+    }
+
+    // ---------- Контрольные точки (расположение сохранено) ----------
+    const checkpoints = [
+        { x: 0, y: 0, id: 1, rot: 0 },
+        { x: 0, y: 0, id: 2, rot: Math.PI / 2 },
+        { x: 0, y: 0, id: 3, rot: 0 }
+    ];
+    let nextCheckpointIndex = 0;
+    let checkpointsPassed = 0;
+    let cpTrigger = 26;
+
+    function initCheckpoints() {
+        const { cx, cy, L, R } = getTrackCenter();
+        checkpoints[0].x = cx + L / 2 + R; checkpoints[0].y = cy;
+        checkpoints[1].x = cx;             checkpoints[1].y = cy + R;
+        checkpoints[2].x = cx - L / 2 - R; checkpoints[2].y = cy;
+        cpTrigger = Math.max(18, 26 * track.s);
+    }
+
+    // ---------- Состояние игры ----------
+    const gameState = { status: 'waiting', startTime: 0, elapsed: 0, finalTime: 0 };
+    let best = null;
+    try {
+        const v = localStorage.getItem('apex.best');
+        if (v !== null && isFinite(parseFloat(v))) best = parseFloat(v);
+    } catch (e) { /* приватный режим — рекорд не сохраняем */ }
+
+    // ---------- Ввод ----------
+    const keys = Object.create(null);
+    const ARROWS = ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'];
+
+    window.addEventListener('keydown', (e) => {
+        if (ARROWS.includes(e.code) || e.code === 'Space') e.preventDefault();
+        keys[e.code] = true;
+        if (e.code === 'Space' && gameState.status !== 'running') startRace();
+        if (e.code === 'KeyR') startRace();
     });
-}
+    window.addEventListener('keyup', (e) => { keys[e.code] = false; });
+    window.addEventListener('blur', () => { for (const k in keys) keys[k] = false; });
 
-// ===== Состояние игры =====
-const gameState = {
-    status: 'waiting',
-    startTime: 0,
-    elapsed: 0,
-};
+    // ---------- Утилиты ----------
+    function clamp(v, a, b) { return v < a ? a : v > b ? b : v; }
 
-// ===== Кнопка Старт / Рестарт =====
-const startBtn = document.getElementById('startBtn');
-startBtn.addEventListener('click', () => {
-    resetCar();
-    nextCheckpointIndex = 0;
-    checkpointsPassed = 0;
-    gameState.status = 'running';
-    gameState.startTime = performance.now();
-    gameState.elapsed = 0;
-    startBtn.textContent = 'РЕСТАРТ';
-});
-
-// ===== Управление =====
-const keys = {};
-window.addEventListener('keydown', (e) => {
-    keys[e.code] = true;
-    if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) {
-        e.preventDefault();
-    }
-});
-window.addEventListener('keyup', (e) => {
-    keys[e.code] = false;
-});
-
-// ===== Физика =====
-function update() {
-    if (gameState.status === 'running') {
-        gameState.elapsed = (performance.now() - gameState.startTime) / 1000;
+    function mulberry32(a) {
+        return function () {
+            a |= 0; a = a + 0x6D2B79F5 | 0;
+            let t = Math.imul(a ^ a >>> 15, 1 | a);
+            t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+            return ((t ^ t >>> 14) >>> 0) / 4294967296;
+        };
     }
 
-    if (gameState.status !== 'running') {
-        return;
+    function rr(g, x, y, w, h, r) {
+        r = Math.min(r, w / 2, h / 2);
+        g.beginPath();
+        g.moveTo(x + r, y);
+        g.arcTo(x + w, y, x + w, y + h, r);
+        g.arcTo(x + w, y + h, x, y + h, r);
+        g.arcTo(x, y + h, x, y, r);
+        g.arcTo(x, y, x + w, y, r);
+        g.closePath();
     }
 
-    let targetDirX = 0;
-    let targetDirY = 0;
+    function formatTime(seconds) {
+        const s = Math.max(0, seconds);
+        const mins = Math.floor(s / 60);
+        const secs = Math.floor(s % 60);
+        const cs = Math.floor((s * 100) % 100);
+        return String(mins).padStart(2, '0') + ':' +
+               String(secs).padStart(2, '0') + '.' +
+               String(cs).padStart(2, '0');
+    }
 
-    if (keys['ArrowUp'] || keys['KeyW']) targetDirY = -1;
-    if (keys['ArrowDown'] || keys['KeyS']) targetDirY = 1;
-    if (keys['ArrowLeft'] || keys['KeyA']) targetDirX = -1;
-    if (keys['ArrowRight'] || keys['KeyD']) targetDirX = 1;
+    // ---------- Текстуры (создаются один раз) ----------
+    let asphaltTile = null, grassTile = null;
 
-    const magnitude = Math.hypot(targetDirX, targetDirY);
-
-    if (magnitude > 0) {
-        targetDirX /= magnitude;
-        targetDirY /= magnitude;
-
-        const targetAngle = Math.atan2(targetDirY, targetDirX);
-
-        let angleDiff = targetAngle - car.angle;
-        while (angleDiff > Math.PI) angleDiff -= 2 * Math.PI;
-        while (angleDiff < -Math.PI) angleDiff += 2 * Math.PI;
-
-        if (Math.abs(angleDiff) < car.turnRate) {
-            car.angle = targetAngle;
+    function makeTile(size, base, specks, count, blades, seed) {
+        const c = document.createElement('canvas');
+        c.width = c.height = size;
+        const g = c.getContext('2d');
+        const rnd = mulberry32(seed);
+        g.fillStyle = base;
+        g.fillRect(0, 0, size, size);
+        for (let i = 0; i < count; i++) {
+            g.globalAlpha = 0.2 + rnd() * 0.5;
+            g.fillStyle = specks[(rnd() * specks.length) | 0];
+            g.beginPath();
+            g.arc(rnd() * size, rnd() * size, 0.3 + rnd() * 1.5, 0, TAU);
+            g.fill();
+        }
+        g.globalAlpha = 1;
+        if (blades) {
+            g.strokeStyle = 'rgba(255,255,255,0.06)';
+            g.lineWidth = 1;
+            for (let i = 0; i < 46; i++) {
+                const x = rnd() * size, y = rnd() * size;
+                g.beginPath();
+                g.moveTo(x, y);
+                g.lineTo(x + (rnd() - 0.5) * 3, y - 2 - rnd() * 3);
+                g.stroke();
+            }
         } else {
-            car.angle += Math.sign(angleDiff) * car.turnRate;
+            g.strokeStyle = 'rgba(0,0,0,0.16)';
+            g.lineWidth = 1;
+            for (let i = 0; i < 5; i++) {
+                const x = rnd() * size, y = rnd() * size;
+                g.beginPath();
+                g.moveTo(x, y);
+                g.lineTo(x + (rnd() - 0.5) * 26, y + (rnd() - 0.5) * 26);
+                g.stroke();
+            }
         }
-
-        car.speed += car.acceleration;
+        return c;
     }
 
-    const onRoad = distanceToTrackCenter(car.x, car.y) <= track.width / 2;
-    car.speed *= onRoad ? car.friction : car.offRoadFriction;
+    function buildTextures() {
+        asphaltTile = makeTile(96, C.asphaltBase,
+            ['#4a545f', '#2c333b', '#5a646f', '#232a31'], 900, false, 7919);
+        grassTile = makeTile(128, C.grassBase,
+            ['#3a7d3f', '#25562a', '#47904a', '#1e4a23'], 1100, true, 104729);
+    }
 
-    if (car.speed > car.maxSpeed) car.speed = car.maxSpeed;
-    if (car.speed < 0) car.speed = 0;
+    // ---------- Растительность (не перекрывает дорогу) ----------
+    let vegetation = [];
 
-    car.x += Math.cos(car.angle) * car.speed;
-    car.y += Math.sin(car.angle) * car.speed;
+    function layoutVegetation() {
+        vegetation = [];
+        const rnd = mulberry32(1337);
+        const half = (track.w + 2 * track.curb) / 2;
+        const area = viewW * viewH;
+        const trees = clamp(Math.round(8 + area / 150000), 6, 15);
+        const bushes = clamp(Math.round(10 + area / 110000), 8, 20);
 
-    updateCheckpoints();
-}
+        function place(type, r) {
+            for (let attempt = 0; attempt < 220; attempt++) {
+                const x = 24 + rnd() * (viewW - 48);
+                const y = 24 + rnd() * (viewH - 48);
+                if (distanceToTrackCenter(x, y) < half + r + 14) continue;
+                let ok = true;
+                for (const v of vegetation) {
+                    if (Math.hypot(v.x - x, v.y - y) < v.r + r + 8) { ok = false; break; }
+                }
+                if (!ok) continue;
+                vegetation.push({ x, y, r, type, phase: rnd() * TAU, tint: rnd() });
+                return;
+            }
+        }
+        for (let i = 0; i < trees; i++) place('tree', 16 + rnd() * 12);
+        for (let i = 0; i < bushes; i++) place('bush', 8 + rnd() * 6);
+    }
 
-// ===== Отрисовка =====
-function drawTrackPath(cx, cy, halfL, R) {
-    ctx.beginPath();
-    ctx.moveTo(cx - halfL, cy - R);
-    ctx.lineTo(cx + halfL, cy - R);
-    ctx.arc(cx + halfL, cy, R, -Math.PI / 2, Math.PI / 2);
-    ctx.lineTo(cx - halfL, cy + R);
-    ctx.arc(cx - halfL, cy, R, Math.PI / 2, -Math.PI / 2);
-    ctx.closePath();
-}
+    function drawTree(g, t) {
+        g.fillStyle = 'rgba(0,0,0,0.26)';
+        g.beginPath();
+        g.ellipse(t.x + t.r * 0.32, t.y + t.r * 0.38, t.r * 1.05, t.r * 0.8, 0, 0, TAU);
+        g.fill();
+        g.fillStyle = '#5b3a21';
+        g.beginPath();
+        g.arc(t.x, t.y + t.r * 0.28, t.r * 0.22, 0, TAU);
+        g.fill();
+        const lobes = [
+            [-0.36, -0.10, 0.74, '#1f5a2a'],
+            [0.32, -0.20, 0.70, '#2c7434'],
+            [0.00, 0.26, 0.80, '#39913f']
+        ];
+        for (const [ox, oy, or, col] of lobes) {
+            g.fillStyle = col;
+            g.beginPath();
+            g.arc(t.x + ox * t.r, t.y + oy * t.r, or * t.r, 0, TAU);
+            g.fill();
+        }
+        g.fillStyle = 'rgba(255,255,255,0.12)';
+        g.beginPath();
+        g.arc(t.x - t.r * 0.3, t.y - t.r * 0.34, t.r * 0.34, 0, TAU);
+        g.fill();
+    }
 
-function drawTrack() {
-    const { cx, cy, L, R, w } = getTrackCenter();
-    const halfL = L / 2;
-
-    ctx.fillStyle = '#2d5a2d';
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
-
-    ctx.strokeStyle = '#c0392b';
-    ctx.lineWidth = w + 24;
-    ctx.lineCap = 'round';
-    ctx.lineJoin = 'round';
-    drawTrackPath(cx, cy, halfL, R);
-    ctx.stroke();
-
-    ctx.strokeStyle = '#ecf0f1';
-    ctx.lineWidth = w + 12;
-    drawTrackPath(cx, cy, halfL, R);
-    ctx.stroke();
-
-    ctx.strokeStyle = '#34495e';
-    ctx.lineWidth = w;
-    drawTrackPath(cx, cy, halfL, R);
-    ctx.stroke();
-
-    ctx.strokeStyle = '#ffffff';
-    ctx.lineWidth = 2;
-    ctx.setLineDash([15, 15]);
-    drawTrackPath(cx, cy, halfL, R);
-    ctx.stroke();
-    ctx.setLineDash([]);
-
-    drawStartLine(cx, cy - R, w);
-}
-
-function drawStartLine(x, y, w) {
-    const size = 8;
-    const cols = 2;
-    const rows = Math.floor(w / size);
-    for (let i = 0; i < cols; i++) {
-        for (let j = 0; j < rows; j++) {
-            ctx.fillStyle = (i + j) % 2 === 0 ? '#ffffff' : '#111111';
-            ctx.fillRect(
-                x - (cols * size) / 2 + i * size,
-                y - w / 2 + j * size,
-                size,
-                size
-            );
+    function drawBush(g, b) {
+        g.fillStyle = 'rgba(0,0,0,0.22)';
+        g.beginPath();
+        g.ellipse(b.x + b.r * 0.25, b.y + b.r * 0.3, b.r * 1.1, b.r * 0.75, 0, 0, TAU);
+        g.fill();
+        const lobes = [[-0.4, 0.1, 0.7, '#3f9a46'], [0.4, 0.05, 0.65, '#54b356'], [0, -0.3, 0.75, '#4aa94f']];
+        for (const [ox, oy, or, col] of lobes) {
+            g.fillStyle = col;
+            g.beginPath();
+            g.arc(b.x + ox * b.r, b.y + oy * b.r, or * b.r, 0, TAU);
+            g.fill();
+        }
+        g.fillStyle = C.amber;
+        for (let i = 0; i < 3; i++) {
+            const a = b.phase + i * 2.1;
+            g.beginPath();
+            g.arc(b.x + Math.cos(a) * b.r * 0.5, b.y + Math.sin(a) * b.r * 0.4, 1.6, 0, TAU);
+            g.fill();
         }
     }
-}
 
-function drawCar() {
-    ctx.save();
-    ctx.translate(car.x, car.y);
-    ctx.rotate(car.angle);
+    // ---------- Облачные тени (живая глубина) ----------
+    let clouds = [];
+    function initClouds() {
+        const rnd = mulberry32(4242);
+        clouds = [];
+        for (let i = 0; i < 3; i++) {
+            clouds.push({
+                x: rnd() * viewW, y: rnd() * viewH,
+                r: 120 + rnd() * 130,
+                vx: 5 + rnd() * 9, vy: (rnd() - 0.5) * 3
+            });
+        }
+    }
 
-    ctx.fillStyle = 'rgba(0, 0, 0, 0.35)';
-    ctx.fillRect(-car.width / 2 + 3, -car.height / 2 + 3, car.width, car.height);
+    // ---------- Статичный мир (запекается при resize) ----------
+    const world = document.createElement('canvas');
+    const skid = document.createElement('canvas');
+    const skidCtx = skid.getContext('2d');
 
-    ctx.fillStyle = '#e74c3c';
-    ctx.fillRect(-car.width / 2, -car.height / 2, car.width, car.height);
+    function trackPath(g, cx, cy, halfL, R) {
+        g.beginPath();
+        g.moveTo(cx - halfL, cy - R);
+        g.lineTo(cx + halfL, cy - R);
+        g.arc(cx + halfL, cy, R, -Math.PI / 2, Math.PI / 2);
+        g.lineTo(cx - halfL, cy + R);
+        g.arc(cx - halfL, cy, R, Math.PI / 2, -Math.PI / 2);
+        g.closePath();
+    }
 
-    ctx.fillStyle = '#2c3e50';
-    ctx.fillRect(-car.width / 6, -car.height / 2 + 2, car.width / 3, car.height - 4);
+    function bakeWorld() {
+        world.width = Math.max(1, Math.round(viewW * dpr));
+        world.height = Math.max(1, Math.round(viewH * dpr));
+        const g = world.getContext('2d');
+        g.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-    ctx.fillStyle = '#f1c40f';
-    ctx.fillRect(car.width / 2 - 3, -car.height / 2 + 2, 3, 3);
-    ctx.fillRect(car.width / 2 - 3, car.height / 2 - 5, 3, 3);
+        const grassPat = g.createPattern(grassTile, 'repeat');
+        const asphaltPat = g.createPattern(asphaltTile, 'repeat');
+        const { cx, cy, L, R, w } = getTrackCenter();
+        const halfL = L / 2;
+        const curb = track.curb;
+        const s = track.s;
 
-    ctx.fillStyle = '#7d1010';
-    ctx.fillRect(-car.width / 2, -car.height / 2 + 2, 2, 3);
-    ctx.fillRect(-car.width / 2, car.height / 2 - 5, 2, 3);
+        // Трава + солнечные пятна + виньетка
+        g.fillStyle = grassPat;
+        g.fillRect(0, 0, viewW, viewH);
+        const rnd = mulberry32(99);
+        for (let i = 0; i < 4; i++) {
+            const px = rnd() * viewW, py = rnd() * viewH, pr = 140 + rnd() * 200;
+            const sun = g.createRadialGradient(px, py, 0, px, py, pr);
+            sun.addColorStop(0, 'rgba(120,190,90,0.14)');
+            sun.addColorStop(1, 'rgba(120,190,90,0)');
+            g.fillStyle = sun;
+            g.fillRect(px - pr, py - pr, pr * 2, pr * 2);
+        }
 
-    ctx.restore();
-}
+        // Красно-белые бордюры
+        g.lineCap = 'butt';
+        g.lineJoin = 'round';
+        g.strokeStyle = C.curbWhite;
+        g.lineWidth = w + curb * 2;
+        trackPath(g, cx, cy, halfL, R);
+        g.stroke();
 
-function formatTime(seconds) {
-    const mins = Math.floor(seconds / 60);
-    const secs = Math.floor(seconds % 60);
-    const ms = Math.floor((seconds * 100) % 100);
-    return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}.${String(ms).padStart(2, '0')}`;
-}
+        g.strokeStyle = C.curbRed;
+        g.setLineDash([20 * s, 20 * s]);
+        trackPath(g, cx, cy, halfL, R);
+        g.stroke();
+        g.setLineDash([]);
 
-function drawHUD() {
-    ctx.fillStyle = 'rgba(0, 0, 0, 0.6)';
-    ctx.fillRect(10, 10, 280, 120);
-    ctx.strokeStyle = '#fff';
-    ctx.lineWidth = 1;
-    ctx.strokeRect(10, 10, 280, 120);
+        // Белые кромки дороги
+        g.strokeStyle = C.line;
+        g.lineWidth = w;
+        trackPath(g, cx, cy, halfL, R);
+        g.stroke();
 
-    ctx.fillStyle = '#f1c40f';
-    ctx.font = 'bold 22px monospace';
-    ctx.fillText(`Время: ${formatTime(gameState.elapsed)}`, 22, 38);
+        // Асфальт с текстурой
+        g.strokeStyle = asphaltPat;
+        g.lineWidth = w - 6 * s;
+        trackPath(g, cx, cy, halfL, R);
+        g.stroke();
 
-    ctx.fillStyle = '#fff';
-    ctx.font = '16px monospace';
-    const kmh = Math.abs(car.speed * 20).toFixed(0);
-    ctx.fillText(`Скорость: ${kmh} км/ч`, 22, 62);
-    ctx.fillText(`Чекпоинты: ${checkpointsPassed}/3`, 22, 84);
-    ctx.fillText('WASD или ↑↓←→', 22, 106);
-    ctx.fillText('Статус: ' + (gameState.status === 'running' ? 'ГОНКА' : 'ОЖИДАНИЕ'), 22, 124);
-}
+        // Осевая пунктирная разметка
+        g.strokeStyle = 'rgba(244,239,230,0.85)';
+        g.lineWidth = Math.max(2, 3 * s);
+        g.setLineDash([16 * s, 12 * s]);
+        trackPath(g, cx, cy, halfL, R);
+        g.stroke();
+        g.setLineDash([]);
 
-// ===== Игровой цикл =====
-function loop() {
-    update();
-    drawTrack();
-    drawCheckpoints();
-    drawCar();
-    drawHUD();
-    requestAnimationFrame(loop);
-}
+        // Стартовая шашечная линия
+        const cell = Math.max(5, 8 * s);
+        const cols = 3;
+        const bandH = w - 6 * s;
+        const rows = Math.floor(bandH / cell);
+        for (let i = 0; i < cols; i++) {
+            for (let j = 0; j < rows; j++) {
+                g.fillStyle = (i + j) % 2 === 0 ? C.curbWhite : '#14181d';
+                g.fillRect(cx - (cols * cell) / 2 + i * cell, cy - R - bandH / 2 + j * cell, cell, cell);
+            }
+        }
 
-resize();
-resetCar();
-requestAnimationFrame(loop);
+        // Виньетка по краям поля
+        const vig = g.createRadialGradient(cx, cy, Math.min(viewW, viewH) * 0.35, cx, cy, Math.max(viewW, viewH) * 0.75);
+        vig.addColorStop(0, 'rgba(0,0,0,0)');
+        vig.addColorStop(1, 'rgba(0,0,0,0.34)');
+        g.fillStyle = vig;
+        g.fillRect(0, 0, viewW, viewH);
+
+        // Деревья и кусты
+        for (const v of vegetation) {
+            if (v.type === 'tree') drawTree(g, v); else drawBush(g, v);
+        }
+    }
+
+    // ---------- Следы шин ----------
+    function fadeSkid(f) {
+        skidCtx.save();
+        skidCtx.setTransform(1, 0, 0, 1, 0, 0);
+        skidCtx.globalCompositeOperation = 'destination-out';
+        skidCtx.fillStyle = 'rgba(0,0,0,' + (0.010 * f).toFixed(4) + ')';
+        skidCtx.fillRect(0, 0, skid.width, skid.height);
+        skidCtx.restore();
+        skidCtx.globalCompositeOperation = 'source-over';
+    }
+
+    function clearSkid() {
+        skidCtx.save();
+        skidCtx.setTransform(1, 0, 0, 1, 0, 0);
+        skidCtx.clearRect(0, 0, skid.width, skid.height);
+        skidCtx.restore();
+    }
+
+    function stampSkid(offRoad) {
+        const { L, W } = carSize();
+        const cosA = Math.cos(car.angle), sinA = Math.sin(car.angle);
+        skidCtx.fillStyle = offRoad ? 'rgba(74,58,38,0.12)' : 'rgba(20,24,29,0.12)';
+        for (const side of [-1, 1]) {
+            const lx = -L * 0.30, ly = side * (W * 0.5 + 1.5 * track.s);
+            const wx = car.x + lx * cosA - ly * sinA;
+            const wy = car.y + lx * sinA + ly * cosA;
+            skidCtx.save();
+            skidCtx.translate(wx, wy);
+            skidCtx.rotate(car.angle);
+            skidCtx.fillRect(-2.4 * track.s, -1.1 * track.s, 4.8 * track.s, 2.2 * track.s);
+            skidCtx.restore();
+        }
+    }
+
+    // ---------- Частицы и эффекты ----------
+    const particles = [];
+    const rings = [];
+    let shake = 0;
+    let dustClock = 0;
+
+    function spawnSparks(x, y, color, n) {
+        for (let i = 0; i < n; i++) {
+            const a = Math.random() * TAU, sp = 1 + Math.random() * 3.4;
+            particles.push({
+                x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp,
+                life: 1, decay: 0.02 + Math.random() * 0.02,
+                size: 1.5 + Math.random() * 2.5, color, kind: 'spark'
+            });
+        }
+    }
+
+    function spawnDust(x, y) {
+        particles.push({
+            x: x + (Math.random() - 0.5) * 8, y: y + (Math.random() - 0.5) * 8,
+            vx: (Math.random() - 0.5) * 0.8, vy: (Math.random() - 0.5) * 0.8 - 0.3,
+            life: 1, decay: 0.03, size: 3 + Math.random() * 4,
+            color: '#8a7a5a', kind: 'dust'
+        });
+    }
+
+    function spawnConfetti(x, y) {
+        const cols = [C.amber, C.green, C.blue, C.red, C.curbWhite];
+        for (let i = 0; i < 70; i++) {
+            const a = Math.random() * TAU, sp = 1.5 + Math.random() * 4;
+            particles.push({
+                x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp - 2,
+                life: 1, decay: 0.008 + Math.random() * 0.008,
+                size: 2.5 + Math.random() * 3.5,
+                color: cols[(Math.random() * cols.length) | 0], kind: 'confetti',
+                rot: Math.random() * TAU, vr: (Math.random() - 0.5) * 0.3
+            });
+        }
+    }
+
+    function updateParticles(f) {
+        for (let i = particles.length - 1; i >= 0; i--) {
+            const p = particles[i];
+            p.x += p.vx * f; p.y += p.vy * f;
+            if (p.kind === 'confetti') { p.vy += 0.08 * f; p.rot += p.vr * f; }
+            if (p.kind === 'dust') { p.size += 0.12 * f; }
+            p.life -= p.decay * f;
+            if (p.life <= 0) particles.splice(i, 1);
+        }
+        if (particles.length > 280) particles.splice(0, particles.length - 280);
+        for (let i = rings.length - 1; i >= 0; i--) {
+            const r = rings[i];
+            r.r += 2.4 * f; r.life -= 0.035 * f;
+            if (r.life <= 0) rings.splice(i, 1);
+        }
+        shake = Math.max(0, shake - 0.55 * f);
+    }
+
+    function drawParticles(g) {
+        for (const p of particles) {
+            g.globalAlpha = clamp(p.life, 0, 1) * (p.kind === 'dust' ? 0.5 : 1);
+            g.fillStyle = p.color;
+            if (p.kind === 'confetti') {
+                g.save();
+                g.translate(p.x, p.y);
+                g.rotate(p.rot);
+                g.fillRect(-p.size / 2, -p.size / 4, p.size, p.size / 2);
+                g.restore();
+            } else {
+                g.beginPath();
+                g.arc(p.x, p.y, p.size, 0, TAU);
+                g.fill();
+            }
+        }
+        g.globalAlpha = 1;
+        for (const r of rings) {
+            g.globalAlpha = clamp(r.life, 0, 1) * 0.8;
+            g.strokeStyle = r.color;
+            g.lineWidth = 3;
+            g.beginPath();
+            g.arc(r.x, r.y, r.r, 0, TAU);
+            g.stroke();
+        }
+        g.globalAlpha = 1;
+    }
+
+    // ---------- Звук ----------
+    let audio = null;
+    let muted = false;
+
+    function ensureAudio() {
+        if (audio) return;
+        try {
+            const AC = window.AudioContext || window.webkitAudioContext;
+            if (!AC) throw new Error('no audio');
+            const ac = new AC();
+            const master = ac.createGain();
+            master.gain.value = muted ? 0 : 0.9;
+            master.connect(ac.destination);
+            const osc = ac.createOscillator();
+            osc.type = 'sawtooth';
+            osc.frequency.value = 55;
+            const filter = ac.createBiquadFilter();
+            filter.type = 'lowpass';
+            filter.frequency.value = 420;
+            const gain = ac.createGain();
+            gain.gain.value = 0;
+            osc.connect(filter); filter.connect(gain); gain.connect(master);
+            osc.start();
+            audio = { ac, master, osc, filter, gain };
+        } catch (e) {
+            audio = null;
+            el.sound.disabled = true;
+            el.sound.setAttribute('aria-pressed', 'false');
+            el.sound.textContent = '🔇';
+            el.sound.title = 'Звук недоступен';
+        }
+    }
+
+    function blip(freq, dur, when, vol) {
+        if (!audio || muted) return;
+        const t = audio.ac.currentTime + (when || 0);
+        const o = audio.ac.createOscillator();
+        const g = audio.ac.createGain();
+        o.type = 'sine';
+        o.frequency.value = freq;
+        g.gain.setValueAtTime(0.0001, t);
+        g.gain.exponentialRampToValueAtTime(vol || 0.22, t + 0.015);
+        g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+        o.connect(g); g.connect(audio.master);
+        o.start(t); o.stop(t + dur + 0.05);
+    }
+
+    function checkpointSound() { blip(880, 0.14, 0); blip(1320, 0.18, 0.09); }
+    function finishSound() { [523, 659, 784, 1046].forEach((f, i) => blip(f, 0.26, i * 0.12, 0.25)); }
+    function clickSound() { blip(660, 0.08, 0, 0.12); }
+
+    function updateEngine() {
+        if (!audio) return;
+        const running = gameState.status === 'running';
+        const target = running ? 0.045 + car.speed * 0.012 : 0;
+        const t = audio.ac.currentTime;
+        audio.gain.gain.setTargetAtTime(target, t, 0.08);
+        audio.osc.frequency.setTargetAtTime(55 + car.speed * 26, t, 0.06);
+        audio.filter.frequency.setTargetAtTime(400 + car.speed * 130, t, 0.08);
+    }
+
+    el.sound.addEventListener('click', () => {
+        ensureAudio();
+        muted = !muted;
+        if (audio) {
+            audio.master.gain.value = muted ? 0 : 0.9;
+            if (!muted && audio.ac.state === 'suspended') audio.ac.resume();
+        }
+        el.sound.setAttribute('aria-pressed', String(!muted));
+        el.sound.textContent = muted ? '🔇' : '🔊';
+        el.sound.title = muted ? 'Звук выключен' : 'Звук включён';
+        el.sound.blur();
+    });
+
+    // ---------- HUD ----------
+    const hudCache = { time: '', best: '', cp: '', hint: '', status: '', speed: '', label: '' };
+
+    function setText(node, key, value) {
+        if (hudCache[key] !== value) { hudCache[key] = value; node.textContent = value; }
+    }
+
+    function syncHUD() {
+        const shown = gameState.status === 'finished' ? gameState.finalTime : gameState.elapsed;
+        setText(el.time, 'time', formatTime(shown));
+        setText(el.best, 'best', best !== null ? 'Рекорд: ' + formatTime(best) : 'Рекорд: —');
+        setText(el.cp, 'cp', checkpointsPassed + '/3');
+        setText(el.cpHint, 'hint', checkpointsPassed < 3 ? 'Следующая: ' + (checkpointsPassed + 1) : 'Все точки пройдены');
+        const statusText = gameState.status === 'running' ? 'Заезд · держи направление'
+            : gameState.status === 'finished' ? 'Финиш' : 'Ожидание старта';
+        setText(el.status, 'status', statusText);
+        setText(el.speed, 'speed', String(Math.round(Math.abs(car.speed) * 20)));
+        const label = gameState.status === 'running' ? 'Рестарт'
+            : gameState.status === 'finished' ? 'Ещё раз' : 'Старт';
+        setText(el.start, 'label', label);
+
+        el.pips.forEach((pip, i) => {
+            pip.classList.toggle('is-done', i < nextCheckpointIndex);
+            pip.classList.toggle('is-next', i === nextCheckpointIndex && gameState.status !== 'finished');
+        });
+    }
+
+    // ---------- Старт / финиш ----------
+    function startRace() {
+        ensureAudio();
+        if (audio && audio.ac.state === 'suspended') audio.ac.resume();
+        clickSound();
+        resetCar();
+        nextCheckpointIndex = 0;
+        checkpointsPassed = 0;
+        particles.length = 0;
+        rings.length = 0;
+        shake = 0;
+        clearSkid();
+        gameState.status = 'running';
+        gameState.startTime = performance.now();
+        gameState.elapsed = 0;
+        gameState.finalTime = 0;
+        el.overlay.hidden = true;
+        el.start.blur();
+        el.again.blur();
+        syncHUD();
+    }
+
+    function finishRace() {
+        gameState.status = 'finished';
+        gameState.finalTime = gameState.elapsed;
+        let record = false;
+        if (best === null || gameState.finalTime < best) {
+            best = gameState.finalTime;
+            record = true;
+            try { localStorage.setItem('apex.best', String(best)); } catch (e) { /* ignore */ }
+        }
+        el.finishTime.textContent = formatTime(gameState.finalTime);
+        el.finishBest.textContent = record ? 'Новый рекорд!' : (best !== null ? 'Рекорд: ' + formatTime(best) : 'Рекорд: —');
+        el.overlay.hidden = false;
+        spawnConfetti(car.x, car.y);
+        rings.push({ x: car.x, y: car.y, r: 10, life: 1, color: C.amber });
+        shake = 7;
+        finishSound();
+        syncHUD();
+    }
+
+    el.start.addEventListener('click', startRace);
+    el.again.addEventListener('click', startRace);
+
+    // ---------- Контрольные точки: только по порядку ----------
+    function updateCheckpoints() {
+        if (nextCheckpointIndex >= checkpoints.length) return;
+        const cp = checkpoints[nextCheckpointIndex];
+        if (Math.hypot(car.x - cp.x, car.y - cp.y) < cpTrigger) {
+            checkpointsPassed++;
+            nextCheckpointIndex++;
+            rings.push({ x: cp.x, y: cp.y, r: 12, life: 1, color: C.green });
+            spawnSparks(cp.x, cp.y, C.amber, 14);
+            spawnSparks(cp.x, cp.y, C.green, 12);
+            shake = Math.max(shake, 4);
+            checkpointSound();
+            if (nextCheckpointIndex >= checkpoints.length) finishRace();
+        }
+    }
+
+    // ---------- Физика ----------
+    function update(f, now) {
+        if (gameState.status === 'running') {
+            gameState.elapsed = (now - gameState.startTime) / 1000;
+        }
+
+        // Облака дрейфуют всегда
+        const dtSec = f * 16.6667 / 1000;
+        for (const c of clouds) {
+            c.x += c.vx * dtSec; c.y += c.vy * dtSec;
+            if (c.x - c.r > viewW) c.x = -c.r;
+            if (c.y - c.r > viewH) c.y = -c.r;
+            if (c.y + c.r < 0) c.y = viewH + c.r;
+        }
+
+        updateParticles(f);
+        fadeSkid(f);
+
+        let targetDirX = 0, targetDirY = 0;
+        if (gameState.status === 'running') {
+            if (keys['ArrowUp'] || keys['KeyW']) targetDirY = -1;
+            if (keys['ArrowDown'] || keys['KeyS']) targetDirY = 1;
+            if (keys['ArrowLeft'] || keys['KeyA']) targetDirX = -1;
+            if (keys['ArrowRight'] || keys['KeyD']) targetDirX = 1;
+        }
+
+        const magnitude = Math.hypot(targetDirX, targetDirY);
+        let angleDiff = 0;
+
+        if (magnitude > 0) {
+            // Нормализация: диагональ = та же скорость, что и прямая
+            targetDirX /= magnitude;
+            targetDirY /= magnitude;
+            const targetAngle = Math.atan2(targetDirY, targetDirX);
+            angleDiff = targetAngle - car.angle;
+            while (angleDiff > Math.PI) angleDiff -= TAU;
+            while (angleDiff < -Math.PI) angleDiff += TAU;
+
+            const turn = car.turnRate * f;
+            if (Math.abs(angleDiff) < turn) car.angle = targetAngle;
+            else car.angle += Math.sign(angleDiff) * turn;
+
+            car.speed += car.acceleration * f;
+        }
+
+        const steerTarget = magnitude > 0 ? clamp(angleDiff * 0.8, -0.6, 0.6) : 0;
+        car.steer += (steerTarget - car.steer) * clamp(0.2 * f, 0, 1);
+
+        const onRoad = distanceToTrackCenter(car.x, car.y) <= track.w / 2;
+        const fr = onRoad ? car.friction : car.offRoadFriction;
+        car.speed *= Math.pow(fr, f);
+        car.speed = clamp(car.speed, 0, car.maxSpeed);
+
+        car.x += Math.cos(car.angle) * car.speed * f;
+        car.y += Math.sin(car.angle) * car.speed * f;
+
+        if (gameState.status === 'running') {
+            if (!onRoad && car.speed > 1.2) {
+                dustClock += f;
+                if (dustClock > 3) { dustClock = 0; spawnDust(car.x, car.y); }
+            }
+            if (car.speed > 2.6 && (Math.abs(angleDiff) > 0.3 || !onRoad)) stampSkid(!onRoad);
+            updateCheckpoints();
+        }
+
+        updateEngine();
+        syncHUD();
+    }
+
+    // ---------- Отрисовка контрольных точек ----------
+    function drawCheckpoints(g, now) {
+        const s = track.s;
+        const { w } = getTrackCenter();
+        const pulse = Math.sin(now * 0.006) * 2 * s;
+
+        checkpoints.forEach((cp, i) => {
+            const done = i < nextCheckpointIndex;
+            const next = i === nextCheckpointIndex && gameState.status !== 'finished';
+            const color = done ? C.green : next ? C.amber : C.gray;
+
+            // Полоса-ворота поперёк дороги
+            g.save();
+            g.translate(cp.x, cp.y);
+            g.rotate(cp.rot);
+            g.globalAlpha = done ? 0.30 : next ? 0.45 : 0.22;
+            g.fillStyle = color;
+            rr(g, -(w - 6 * s) / 2, -3.5 * s, w - 6 * s, 7 * s, 3.5 * s);
+            g.fill();
+            g.restore();
+            g.globalAlpha = 1;
+
+            const r = Math.max(11, (done ? 13 : next ? 17 : 14) * s + (next ? pulse : 0));
+
+            if (next) {
+                const glow = g.createRadialGradient(cp.x, cp.y, r * 0.4, cp.x, cp.y, r * 2.3);
+                glow.addColorStop(0, 'rgba(255,194,51,0.35)');
+                glow.addColorStop(1, 'rgba(255,194,51,0)');
+                g.fillStyle = glow;
+                g.beginPath();
+                g.arc(cp.x, cp.y, r * 2.3, 0, TAU);
+                g.fill();
+            }
+
+            g.fillStyle = color;
+            g.beginPath();
+            g.arc(cp.x, cp.y, r, 0, TAU);
+            g.fill();
+            g.lineWidth = 2;
+            g.strokeStyle = done ? 'rgba(61,220,132,0.6)' : C.curbWhite;
+            g.stroke();
+
+            g.fillStyle = done || next ? '#10240f' : '#e9eef4';
+            if (next) g.fillStyle = '#1a1206';
+            g.font = '700 ' + Math.max(12, Math.round(15 * s)) + 'px ui-monospace, Consolas, monospace';
+            g.textAlign = 'center';
+            g.textBaseline = 'middle';
+            g.fillText(String(cp.id), cp.x, cp.y + 0.5);
+
+            // Стрелка над следующей точкой
+            if (next) {
+                const bounce = Math.sin(now * 0.006) * 4;
+                const ay = cp.y - r - 16 - bounce;
+                g.fillStyle = C.amber;
+                g.strokeStyle = C.curbWhite;
+                g.lineWidth = 1.5;
+                g.beginPath();
+                g.moveTo(cp.x - 7, ay - 8);
+                g.lineTo(cp.x + 7, ay - 8);
+                g.lineTo(cp.x, ay);
+                g.closePath();
+                g.fill();
+                g.stroke();
+            }
+        });
+        g.textAlign = 'start';
+        g.textBaseline = 'alphabetic';
+    }
+
+    // ---------- Отрисовка автомобиля ----------
+    function drawCar(g, now) {
+        const { L, W } = carSize();
+        const s = track.s;
+        g.save();
+        g.translate(car.x, car.y);
+        g.rotate(car.angle);
+
+        // Мягкая тень
+        const sh = g.createRadialGradient(3 * s, 4 * s, 0, 3 * s, 4 * s, L * 0.7);
+        sh.addColorStop(0, 'rgba(0,0,0,0.40)');
+        sh.addColorStop(1, 'rgba(0,0,0,0)');
+        g.fillStyle = sh;
+        g.beginPath();
+        g.ellipse(3 * s, 4 * s, L * 0.7, W * 0.95, 0, 0, TAU);
+        g.fill();
+
+        // Колёса (передние поворачиваются)
+        const wheelL = 9 * s, wheelW = 5 * s;
+        const wy = W * 0.5 + 1.5 * s;
+        for (const side of [-1, 1]) {
+            // заднее
+            g.fillStyle = '#14181d';
+            rr(g, -L * 0.30 - wheelL / 2, side * wy - wheelW / 2, wheelL, wheelW, 2 * s);
+            g.fill();
+            // переднее
+            g.save();
+            g.translate(L * 0.30, side * wy);
+            g.rotate(car.steer * 0.6);
+            g.fillStyle = '#14181d';
+            rr(g, -wheelL / 2, -wheelW / 2, wheelL, wheelW, 2 * s);
+            g.fill();
+            g.fillStyle = 'rgba(255,255,255,0.14)';
+            g.fillRect(-wheelL / 2 + 1.5 * s, -wheelW / 2 + 1 * s, wheelL - 3 * s, 1 * s);
+            g.restore();
+        }
+
+        // Кузов
+        const body = g.createLinearGradient(0, -W / 2, 0, W / 2);
+        body.addColorStop(0, '#ff6a52');
+        body.addColorStop(0.5, '#e03a26');
+        body.addColorStop(1, '#a8210f');
+        g.fillStyle = body;
+        rr(g, -L / 2, -W / 2, L, W, 5 * s);
+        g.fill();
+        g.lineWidth = 1;
+        g.strokeStyle = 'rgba(0,0,0,0.45)';
+        g.stroke();
+
+        // Гоночная полоса
+        g.fillStyle = 'rgba(244,239,230,0.9)';
+        rr(g, -L / 2 + 3 * s, -1.6 * s, L - 6 * s, 3.2 * s, 1.5 * s);
+        g.fill();
+
+        // Крыша
+        g.fillStyle = '#7e1a10';
+        rr(g, -L * 0.18, -W * 0.36, L * 0.34, W * 0.72, 3 * s);
+        g.fill();
+
+        // Лобовое стекло
+        const glass = g.createLinearGradient(L * 0.16, 0, L * 0.30, 0);
+        glass.addColorStop(0, '#9fd8ff');
+        glass.addColorStop(1, '#2b6f9e');
+        g.fillStyle = glass;
+        g.beginPath();
+        g.moveTo(L * 0.16, -W * 0.34);
+        g.lineTo(L * 0.30, -W * 0.26);
+        g.lineTo(L * 0.30, W * 0.26);
+        g.lineTo(L * 0.16, W * 0.34);
+        g.closePath();
+        g.fill();
+        g.strokeStyle = 'rgba(255,255,255,0.5)';
+        g.lineWidth = 1;
+        g.beginPath();
+        g.moveTo(L * 0.19, -W * 0.28);
+        g.lineTo(L * 0.27, -W * 0.22);
+        g.stroke();
+
+        // Заднее стекло
+        g.fillStyle = '#2b6f9e';
+        g.beginPath();
+        g.moveTo(-L * 0.18, -W * 0.32);
+        g.lineTo(-L * 0.30, -W * 0.24);
+        g.lineTo(-L * 0.30, W * 0.24);
+        g.lineTo(-L * 0.18, W * 0.32);
+        g.closePath();
+        g.fill();
+
+        // Боковые стёкла
+        g.fillStyle = 'rgba(159,216,255,0.7)';
+        g.fillRect(-L * 0.12, -W * 0.42, L * 0.2, 2 * s);
+        g.fillRect(-L * 0.12, W * 0.42 - 2 * s, L * 0.2, 2 * s);
+
+        // Зеркала
+        g.fillStyle = '#a8210f';
+        rr(g, L * 0.10, -W / 2 - 2.5 * s, 3.5 * s, 2.5 * s, 1 * s); g.fill();
+        rr(g, L * 0.10, W / 2, 3.5 * s, 2.5 * s, 1 * s); g.fill();
+
+        // Фары + свечение
+        const lit = car.speed > 0.2;
+        for (const side of [-1, 1]) {
+            const hy = side * (W / 2 - 4.5 * s);
+            if (lit) {
+                const glow = g.createRadialGradient(L / 2 + 2 * s, hy, 0, L / 2 + 2 * s, hy, 11 * s);
+                glow.addColorStop(0, 'rgba(255,240,180,0.35)');
+                glow.addColorStop(1, 'rgba(255,240,180,0)');
+                g.fillStyle = glow;
+                g.beginPath();
+                g.arc(L / 2 + 2 * s, hy, 11 * s, 0, TAU);
+                g.fill();
+            }
+            g.fillStyle = '#fff3c4';
+            rr(g, L / 2 - 4 * s, hy - 1.5 * s, 3.5 * s, 3 * s, 1 * s);
+            g.fill();
+            // Задние огни
+            g.fillStyle = lit ? '#ff3b30' : '#7d1010';
+            rr(g, -L / 2 + 1 * s, hy - 1.5 * s, 2.5 * s, 3 * s, 1 * s);
+            g.fill();
+        }
+
+        g.restore();
+    }
+
+    // ---------- Кадр ----------
+    function render(now) {
+        ctx.fillStyle = C.grassBase;
+        ctx.fillRect(0, 0, viewW, viewH);
+
+        const sx = (Math.random() - 0.5) * shake;
+        const sy = (Math.random() - 0.5) * shake;
+        ctx.save();
+        ctx.translate(sx, sy);
+
+        ctx.drawImage(world, 0, 0, viewW, viewH);
+
+        // Облачные тени
+        for (const c of clouds) {
+            const cg = ctx.createRadialGradient(c.x, c.y, 0, c.x, c.y, c.r);
+            cg.addColorStop(0, 'rgba(10,20,12,0.10)');
+            cg.addColorStop(1, 'rgba(10,20,12,0)');
+            ctx.fillStyle = cg;
+            ctx.beginPath();
+            ctx.ellipse(c.x, c.y, c.r, c.r * 0.62, 0, 0, TAU);
+            ctx.fill();
+        }
+
+        ctx.drawImage(skid, 0, 0, viewW, viewH);
+        drawCheckpoints(ctx, now);
+        drawCar(ctx, now);
+        drawParticles(ctx);
+
+        ctx.restore();
+    }
+
+    // ---------- Resize ----------
+    function resize() {
+        viewW = window.innerWidth;
+        viewH = window.innerHeight;
+        dpr = Math.min(2, window.devicePixelRatio || 1);
+        canvas.width = Math.max(1, Math.round(viewW * dpr));
+        canvas.height = Math.max(1, Math.round(viewH * dpr));
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+        const s = clamp(Math.min((viewW - 40) / 704, (viewH - 230) / 404), 0.4, 1);
+        track.s = s;
+        track.L = BASE.L * s;
+        track.R = BASE.R * s;
+        track.w = BASE.w * s;
+        track.curb = BASE.curb * s;
+
+        initCheckpoints();
+        layoutVegetation();
+        initClouds();
+
+        skid.width = canvas.width;
+        skid.height = canvas.height;
+        skidCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+        bakeWorld();
+        if (gameState.status !== 'running') resetCar();
+        syncHUD();
+    }
+    window.addEventListener('resize', resize);
+
+    // ---------- Игровой цикл (запускается ровно один раз) ----------
+    let last = performance.now();
+    let loopStarted = false;
+
+    function loop(now) {
+        const dt = Math.min(50, now - last);
+        last = now;
+        const f = dt / 16.6667;
+        update(f, now);
+        render(now);
+        requestAnimationFrame(loop);
+    }
+
+    function startLoop() {
+        if (loopStarted) return;
+        loopStarted = true;
+        requestAnimationFrame(loop);
+    }
+
+    // ---------- Инициализация: все объявления выше ----------
+    buildTextures();
+    resize();
+    resetCar();
+    syncHUD();
+    startLoop();
+})();

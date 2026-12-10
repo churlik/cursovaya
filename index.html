@@ -2,12 +2,77 @@
 <html lang="ru">
 <head>
     <meta charset="UTF-8">
-    <title>Top-Down Racer</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="dark">
+    <title>APEX — гоночная аркада</title>
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' fill='%23111'/%3E%3Cpath fill='%23fff' d='M0 0h4v4H0zM8 0h4v4H8zM4 4h4v4H4zM12 4h4v4h-4zM0 8h4v4H0zM8 8h4v4H8zM4 12h4v4H4zM12 12h4v4h-4z'/%3E%3C/svg%3E">
     <link rel="stylesheet" href="styles.css">
 </head>
 <body>
     <canvas id="game"></canvas>
-    <button id="startBtn">СТАРТ</button>
+
+    <!-- Верхняя панель: таймер, старт, контрольные точки, звук -->
+    <header id="hud">
+        <div class="brand" aria-hidden="true">
+            <span class="brand-flag"></span>
+            <span class="brand-name">APEX</span>
+        </div>
+
+        <section class="panel time-panel" aria-label="Таймер заезда">
+            <span class="panel-label">Время</span>
+            <span class="digits" id="timeValue">00:00.00</span>
+            <span class="sub" id="bestValue">Рекорд: —</span>
+        </section>
+
+        <button id="startBtn" class="btn btn-primary" type="button">Старт</button>
+
+        <section class="panel cp-panel" aria-label="Контрольные точки">
+            <span class="panel-label">Контрольные точки</span>
+            <div class="cp-row">
+                <span class="digits" id="cpValue">0/3</span>
+                <div class="pips" id="pips">
+                    <span class="pip">1</span>
+                    <span class="pip">2</span>
+                    <span class="pip">3</span>
+                </div>
+            </div>
+            <span class="sub" id="cpHint">Следующая: 1</span>
+        </section>
+
+        <button id="soundBtn" class="btn btn-icon" type="button" aria-pressed="true" title="Звук включён">🔊</button>
+    </header>
+
+    <!-- Нижняя панель: скорость и подсказка управления -->
+    <footer id="dock">
+        <section class="panel speed-panel" aria-label="Скорость">
+            <span class="panel-label">Скорость</span>
+            <span class="speed-row">
+                <span class="digits" id="speedValue">0</span>
+                <span class="unit">км/ч</span>
+            </span>
+        </section>
+
+        <section class="panel hint-panel" aria-label="Управление">
+            <span class="keys">
+                <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd>
+                <span class="keys-sep">/</span>
+                <kbd>↑</kbd><kbd>←</kbd><kbd>↓</kbd><kbd>→</kbd>
+            </span>
+            <span class="sub" id="statusValue">Ожидание старта</span>
+        </section>
+    </footer>
+
+    <!-- Финишная карточка -->
+    <div id="finishOverlay" class="overlay" hidden>
+        <div class="finish-card">
+            <div class="finish-flag" aria-hidden="true"></div>
+            <h2>Финиш!</h2>
+            <p class="finish-time digits" id="finishTime">00:00.00</p>
+            <p class="sub" id="finishBest">Рекорд: —</p>
+            <button id="againBtn" class="btn btn-primary" type="button">Ещё раз</button>
+        </div>
+    </div>
+
     <script src="game.js"></script>
 </body>
 </html>

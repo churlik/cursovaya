@@ -1,10 +1,9 @@
 /* ============================================================
    APEX — гоночная аркада с видом сверху
-   Сохранено: овальная трасса, границы дороги, замедление на
-   обочине, стрелки + WASD (KeyboardEvent.code), диагональ без
-   прироста скорости, последовательные контрольные точки.
-   Добавлено: призрак лучшего круга (запись, сохранение рекорда,
-   полупрозрачное воспроизведение, независимость от игрока).
+   Финиш заезда: сначала все 3 контрольные точки по порядку,
+   затем пересечение чёрно-белой финишной линии в пределах
+   дорожного покрытия. Таймер и движение не останавливаются
+   после третьей точки. Призрак пишет полный круг до линии.
    ============================================================ */
 (() => {
     'use strict';
@@ -65,6 +64,19 @@
         return Math.min(Math.abs(y - (cy - R)), Math.abs(y - (cy + R)));
     }
 
+    // Финишная линия: вертикаль x = cx на верхней прямой
+    function finishLineGeom() {
+        const { cx, cy, R, w } = getTrackCenter();
+        const cell = Math.max(5, 8 * track.s);
+        return {
+            x: cx,
+            y: cy - R,
+            halfRoad: w / 2,
+            bandW: cell * 3,
+            bandH: w - 6 * track.s
+        };
+    }
+
     // ---------- Автомобиль ----------
     const car = {
         x: 0, y: 0, angle: 0, speed: 0, steer: 0,
@@ -103,22 +115,47 @@
         cpTrigger = Math.max(18, 26 * track.s);
     }
 
-    // ---------- Состояние игры ----------
+    function finishArmed() {
+        return checkpointsPassed >= checkpoints.length;
+    }
+
+    // ---------- Состояние игры и хранилище ----------
     const gameState = { status: 'waiting', startTime: 0, elapsed: 0, finalTime: 0 };
+
+    const RULE_VERSION = 'finish-line-v2';
+    const STORE = { best: 'apex.best', ghost: 'apex.ghost', rule: 'apex.rule' };
     let best = null;
-    try {
-        const v = localStorage.getItem('apex.best');
-        if (v !== null && isFinite(parseFloat(v))) best = parseFloat(v);
-    } catch (e) { /* приватный режим — рекорд не сохраняем */ }
+
+    // Результаты старого правила (финиш по третьей точке) сбрасываются
+    function migrateStorage() {
+        try {
+            if (localStorage.getItem(STORE.rule) !== RULE_VERSION) {
+                localStorage.removeItem(STORE.best);
+                localStorage.removeItem(STORE.ghost);
+                localStorage.setItem(STORE.rule, RULE_VERSION);
+            }
+        } catch (e) { /* хранилище недоступно — играем без постоянных рекордов */ }
+    }
+
+    function loadBest() {
+        best = null;
+        try {
+            const v = localStorage.getItem(STORE.best);
+            if (v !== null && isFinite(parseFloat(v))) best = parseFloat(v);
+        } catch (e) { best = null; }
+    }
 
     // ---------- Призрак лучшего круга ----------
-    const GHOST_KEY = 'apex.ghost';
-    const RECORD_INTERVAL = 1 / 30;   // частота записи маршрута, с
-    const RECORD_MAX = 6000;          // защита от бесконечной записи
-    let ghost = null;                 // { time, samples:[{t,nx,ny,a}] }
-    let recording = [];               // запись текущего заезда
+    const RECORD_INTERVAL = 1 / 30;
+    const RECORD_MAX = 6000;
+    let ghost = null;                 // { time, rule, samples:[{t,nx,ny,a}] }
+    let recording = [];
     let recordAccum = 0;
-    let ghostIdx = 0;                 // курсор воспроизведения
+    let ghostIdx = 0;
+
+    // ---------- Обратная связь на преждевременное пересечение ----------
+    let finishDeny = 0;
+    let finishDenyAt = -99;
 
     // ---------- Ввод ----------
     const keys = Object.create(null);
@@ -291,7 +328,7 @@
         }
     }
 
-    // ---------- Облачные тени (живая глубина) ----------
+    // ---------- Облачные тени ----------
     let clouds = [];
     function initClouds() {
         const rnd = mulberry32(4242);
@@ -305,7 +342,7 @@
         }
     }
 
-    // ---------- Статичный мир (запекается при resize) ----------
+    // ---------- Статичный мир ----------
     const world = document.createElement('canvas');
     const skid = document.createElement('canvas');
     const skidCtx = skid.getContext('2d');
@@ -333,7 +370,6 @@
         const curb = track.curb;
         const s = track.s;
 
-        // Трава + солнечные пятна
         g.fillStyle = grassPat;
         g.fillRect(0, 0, viewW, viewH);
         const rnd = mulberry32(99);
@@ -372,7 +408,7 @@
         trackPath(g, cx, cy, halfL, R);
         g.stroke();
 
-        // Осевая пунктирная разметка
+        // Осевая разметка
         g.strokeStyle = 'rgba(244,239,230,0.85)';
         g.lineWidth = Math.max(2, 3 * s);
         g.setLineDash([16 * s, 12 * s]);
@@ -380,26 +416,25 @@
         g.stroke();
         g.setLineDash([]);
 
-        // Стартовая шашечная линия
+        // Чёрно-белая стартово-финишная линия
+        const fl = finishLineGeom();
         const cell = Math.max(5, 8 * s);
         const cols = 3;
-        const bandH = w - 6 * s;
-        const rows = Math.floor(bandH / cell);
+        const rows = Math.floor(fl.bandH / cell);
         for (let i = 0; i < cols; i++) {
             for (let j = 0; j < rows; j++) {
                 g.fillStyle = (i + j) % 2 === 0 ? C.curbWhite : '#14181d';
-                g.fillRect(cx - (cols * cell) / 2 + i * cell, cy - R - bandH / 2 + j * cell, cell, cell);
+                g.fillRect(fl.x - (cols * cell) / 2 + i * cell, fl.y - fl.bandH / 2 + j * cell, cell, cell);
             }
         }
 
-        // Виньетка по краям поля
+        // Виньетка
         const vig = g.createRadialGradient(cx, cy, Math.min(viewW, viewH) * 0.35, cx, cy, Math.max(viewW, viewH) * 0.75);
         vig.addColorStop(0, 'rgba(0,0,0,0)');
         vig.addColorStop(1, 'rgba(0,0,0,0.34)');
         g.fillStyle = vig;
         g.fillRect(0, 0, viewW, viewH);
 
-        // Деревья и кусты
         for (const v of vegetation) {
             if (v.type === 'tree') drawTree(g, v); else drawBush(g, v);
         }
@@ -495,6 +530,7 @@
             if (r.life <= 0) rings.splice(i, 1);
         }
         shake = Math.max(0, shake - 0.55 * f);
+        finishDeny = Math.max(0, finishDeny - 0.010 * f);
     }
 
     function drawParticles(g) {
@@ -573,6 +609,8 @@
     }
 
     function checkpointSound() { blip(880, 0.14, 0); blip(1320, 0.18, 0.09); }
+    function armSound() { blip(740, 0.12, 0, 0.2); blip(988, 0.12, 0.1, 0.2); blip(1245, 0.22, 0.2, 0.22); }
+    function denySound() { blip(233, 0.16, 0, 0.18); blip(175, 0.22, 0.09, 0.16); }
     function finishSound() { [523, 659, 784, 1046].forEach((f, i) => blip(f, 0.26, i * 0.12, 0.25)); }
     function clickSound() { blip(660, 0.08, 0, 0.12); }
 
@@ -613,8 +651,16 @@
             : (best !== null ? 'Рекорд: ' + formatTime(best) : 'Рекорд: —');
         setText(el.best, 'best', bestText);
         setText(el.cp, 'cp', checkpointsPassed + '/3');
-        setText(el.cpHint, 'hint', checkpointsPassed < 3 ? 'Следующая: ' + (checkpointsPassed + 1) : 'Все точки пройдены');
-        const statusText = gameState.status === 'running' ? 'Заезд · держи направление'
+
+        let hint;
+        if (gameState.status === 'finished') hint = 'Круг завершён';
+        else if (finishArmed()) hint = 'Пересеки финишную линию';
+        else if (finishDeny > 0.05) hint = 'Сначала пройди все 3 точки';
+        else hint = 'Следующая: ' + (checkpointsPassed + 1);
+        setText(el.cpHint, 'hint', hint);
+
+        const statusText = gameState.status === 'running'
+            ? (finishArmed() ? 'Финишная прямая' : 'Собери точки, затем финиш')
             : gameState.status === 'finished' ? 'Финиш' : 'Ожидание старта';
         setText(el.status, 'status', statusText);
         setText(el.speed, 'speed', String(Math.round(Math.abs(car.speed) * 20)));
@@ -630,11 +676,13 @@
 
     // ---------- Призрак: запись, хранение, воспроизведение ----------
     function loadGhost() {
+        ghost = null;
         try {
-            const raw = localStorage.getItem(GHOST_KEY);
+            const raw = localStorage.getItem(STORE.ghost);
             if (!raw) return;
             const data = JSON.parse(raw);
-            if (data && Array.isArray(data.samples) && data.samples.length >= 2 && isFinite(data.time)) {
+            if (data && data.rule === RULE_VERSION && Array.isArray(data.samples)
+                && data.samples.length >= 2 && isFinite(data.time)) {
                 const ok = data.samples.every(s =>
                     isFinite(s.t) && isFinite(s.nx) && isFinite(s.ny) && isFinite(s.a));
                 if (ok) ghost = data;
@@ -644,12 +692,10 @@
 
     function saveGhost() {
         try {
-            localStorage.setItem(GHOST_KEY, JSON.stringify(ghost));
-        } catch (e) { /* хранилище недоступно — призрак остаётся в памяти сессии */ }
+            localStorage.setItem(STORE.ghost, JSON.stringify(ghost));
+        } catch (e) { /* хранилище недоступно — призрак живёт в памяти сессии */ }
     }
 
-    // Координаты нормализуются относительно центра и масштаба трассы,
-    // чтобы призрак корректно воспроизводился после изменения размера окна.
     function captureSample(t) {
         const { cx, cy } = getTrackCenter();
         const s = track.s;
@@ -694,6 +740,8 @@
         particles.length = 0;
         rings.length = 0;
         shake = 0;
+        finishDeny = 0;
+        finishDenyAt = -99;
         clearSkid();
         recording = [captureSample(0)];
         recordAccum = 0;
@@ -716,9 +764,9 @@
         if (best === null || gameState.finalTime < best) {
             best = gameState.finalTime;
             record = true;
-            ghost = { time: gameState.finalTime, samples: recording.slice() };
+            ghost = { time: gameState.finalTime, rule: RULE_VERSION, samples: recording.slice() };
             saveGhost();
-            try { localStorage.setItem('apex.best', String(best)); } catch (e) { /* ignore */ }
+            try { localStorage.setItem(STORE.best, String(best)); } catch (e) { /* ignore */ }
         }
         el.finishTime.textContent = formatTime(gameState.finalTime);
         el.finishBest.textContent = record ? 'Новый рекорд!' : (best !== null ? 'Рекорд: ' + formatTime(best) : 'Рекорд: —');
@@ -733,7 +781,7 @@
     el.start.addEventListener('click', startRace);
     el.again.addEventListener('click', startRace);
 
-    // ---------- Контрольные точки: только по порядку ----------
+    // ---------- Контрольные точки: только по порядку, без финиша ----------
     function updateCheckpoints() {
         if (nextCheckpointIndex >= checkpoints.length) return;
         const cp = checkpoints[nextCheckpointIndex];
@@ -745,7 +793,42 @@
             spawnSparks(cp.x, cp.y, C.green, 12);
             shake = Math.max(shake, 4);
             checkpointSound();
-            if (nextCheckpointIndex >= checkpoints.length) finishRace();
+            if (finishArmed()) armFinish();
+        }
+    }
+
+    // Третья точка пройдена: заезд продолжается, цель — финишная линия
+    function armFinish() {
+        rings.push({ x: car.x, y: car.y, r: 14, life: 1, color: C.amber });
+        spawnSparks(car.x, car.y, C.amber, 20);
+        shake = Math.max(shake, 5);
+        armSound();
+    }
+
+    // ---------- Пересечение финишной линии ----------
+    function updateFinishLine(px, py) {
+        if (gameState.status !== 'running') return;
+        const fl = finishLineGeom();
+        const dx = car.x - px;
+        if (dx === 0) return;
+        const crossed = (px < fl.x && car.x >= fl.x) || (px > fl.x && car.x <= fl.x);
+        if (!crossed) return;
+        // точка пересечения отрезка движения с вертикалью линии
+        const k = (fl.x - px) / dx;
+        const crossY = py + (car.y - py) * k;
+        // зачёт только в пределах дорожного покрытия верхней прямой
+        if (Math.abs(crossY - fl.y) > fl.halfRoad) return;
+
+        if (finishArmed()) {
+            finishRace();
+            return;
+        }
+        // линию пересекли раньше времени — заезд продолжается
+        if (gameState.elapsed - finishDenyAt > 1.5) {
+            finishDenyAt = gameState.elapsed;
+            finishDeny = 1;
+            rings.push({ x: fl.x, y: crossY, r: 10, life: 1, color: C.red });
+            denySound();
         }
     }
 
@@ -755,7 +838,6 @@
             gameState.elapsed = (now - gameState.startTime) / 1000;
         }
 
-        // Облака дрейфуют всегда
         const dtSec = f * 16.6667 / 1000;
         for (const c of clouds) {
             c.x += c.vx * dtSec; c.y += c.vy * dtSec;
@@ -779,7 +861,6 @@
         let angleDiff = 0;
 
         if (magnitude > 0) {
-            // Нормализация: диагональ = та же скорость, что и прямая
             targetDirX /= magnitude;
             targetDirY /= magnitude;
             const targetAngle = Math.atan2(targetDirY, targetDirX);
@@ -802,11 +883,12 @@
         car.speed *= Math.pow(fr, f);
         car.speed = clamp(car.speed, 0, car.maxSpeed);
 
+        const px = car.x, py = car.y;
         car.x += Math.cos(car.angle) * car.speed * f;
         car.y += Math.sin(car.angle) * car.speed * f;
 
         if (gameState.status === 'running') {
-            // Запись маршрута для призрака (положение + направление + время)
+            // запись полного круга: до пересечения финишной линии
             recordAccum += dtSec;
             if (recordAccum >= RECORD_INTERVAL && recording.length < RECORD_MAX) {
                 recordAccum = 0;
@@ -818,6 +900,7 @@
             }
             if (car.speed > 2.6 && (Math.abs(angleDiff) > 0.3 || !onRoad)) stampSkid(!onRoad);
             updateCheckpoints();
+            updateFinishLine(px, py);
         }
 
         updateEngine();
@@ -835,7 +918,6 @@
             const next = i === nextCheckpointIndex && gameState.status !== 'finished';
             const color = done ? C.green : next ? C.amber : C.gray;
 
-            // Полоса-ворота поперёк дороги
             g.save();
             g.translate(cp.x, cp.y);
             g.rotate(cp.rot);
@@ -866,14 +948,12 @@
             g.strokeStyle = done ? 'rgba(61,220,132,0.6)' : C.curbWhite;
             g.stroke();
 
-            g.fillStyle = done || next ? '#10240f' : '#e9eef4';
-            if (next) g.fillStyle = '#1a1206';
+            g.fillStyle = done ? '#10240f' : next ? '#1a1206' : '#e9eef4';
             g.font = '700 ' + Math.max(12, Math.round(15 * s)) + 'px ui-monospace, Consolas, monospace';
             g.textAlign = 'center';
             g.textBaseline = 'middle';
             g.fillText(String(cp.id), cp.x, cp.y + 0.5);
 
-            // Стрелка над следующей точкой
             if (next) {
                 const bounce = Math.sin(now * 0.006) * 4;
                 const ay = cp.y - r - 16 - bounce;
@@ -893,6 +973,189 @@
         g.textBaseline = 'alphabetic';
     }
 
+    // ---------- Подсветка финишной линии ----------
+    function drawFinishLine(g, now) {
+        const running = gameState.status === 'running';
+        const armed = running && finishArmed();
+        if (!armed && finishDeny <= 0.01) return;
+
+        const fl = finishLineGeom();
+        const s = track.s;
+        const pulse = 0.5 + 0.5 * Math.sin(now * 0.006);
+
+        // Преждевременное пересечение: короткий красный сигнал
+        if (!armed && finishDeny > 0.01) {
+            g.save();
+            g.globalAlpha = clamp(finishDeny, 0, 1);
+            const rg = g.createRadialGradient(fl.x, fl.y, 0, fl.x, fl.y, fl.bandH * 1.1);
+            rg.addColorStop(0, 'rgba(255,77,61,0.45)');
+            rg.addColorStop(1, 'rgba(255,77,61,0)');
+            g.fillStyle = rg;
+            g.beginPath();
+            g.arc(fl.x, fl.y, fl.bandH * 1.1, 0, TAU);
+            g.fill();
+            g.strokeStyle = C.red;
+            g.lineWidth = 3;
+            rr(g, fl.x - fl.bandW / 2 - 3, fl.y - fl.bandH / 2 - 3, fl.bandW + 6, fl.bandH + 6, 4);
+            g.stroke();
+            g.restore();
+            return;
+        }
+
+        g.save();
+
+        // Ореол вокруг линии
+        const glowR = fl.bandH * 1.3;
+        const gg = g.createRadialGradient(fl.x, fl.y, 0, fl.x, fl.y, glowR);
+        gg.addColorStop(0, 'rgba(255,194,51,' + (0.30 + pulse * 0.22).toFixed(3) + ')');
+        gg.addColorStop(1, 'rgba(255,194,51,0)');
+        g.fillStyle = gg;
+        g.beginPath();
+        g.arc(fl.x, fl.y, glowR, 0, TAU);
+        g.fill();
+
+        // Пульсирующая рамка линии
+        g.strokeStyle = C.amber;
+        g.lineWidth = 2.5 + pulse * 1.6;
+        rr(g, fl.x - fl.bandW / 2 - 3, fl.y - fl.bandH / 2 - 3, fl.bandW + 6, fl.bandH + 6, 4);
+        g.stroke();
+
+        // Столбы финишного створа у кромок дороги
+        for (const side of [-1, 1]) {
+            const py = fl.y + side * (fl.bandH / 2 + 6 * s);
+            const pg = g.createRadialGradient(fl.x, py, 0, fl.x, py, 13 * s);
+            pg.addColorStop(0, 'rgba(255,194,51,' + (0.55 + pulse * 0.35).toFixed(3) + ')');
+            pg.addColorStop(1, 'rgba(255,194,51,0)');
+            g.fillStyle = pg;
+            g.beginPath();
+            g.arc(fl.x, py, 13 * s, 0, TAU);
+            g.fill();
+            g.fillStyle = C.curbWhite;
+            g.beginPath();
+            g.arc(fl.x, py, 3.2 * s, 0, TAU);
+            g.fill();
+        }
+
+        // Шевроны подхода по дорожному покрытию
+        for (let i = 0; i < 3; i++) {
+            const ax = fl.x - (34 + i * 26) * s;
+            const wave = 0.5 + 0.5 * Math.sin(now * 0.008 - i * 0.7);
+            g.globalAlpha = 0.22 + wave * 0.6;
+            g.fillStyle = C.amber;
+            g.beginPath();
+            g.moveTo(ax - 6 * s, fl.y - 9 * s);
+            g.lineTo(ax + 6 * s, fl.y);
+            g.lineTo(ax - 6 * s, fl.y + 9 * s);
+            g.lineTo(ax - 2 * s, fl.y);
+            g.closePath();
+            g.fill();
+        }
+        g.globalAlpha = 1;
+
+        // Ярлык ФИНИШ со стороны внутреннего поля (не перекрывает HUD)
+        const label = 'ФИНИШ';
+        const fs = Math.max(12, Math.round(15 * s));
+        g.font = '900 ' + fs + 'px system-ui, "Segoe UI", Arial, sans-serif';
+        g.textAlign = 'center';
+        g.textBaseline = 'middle';
+        const tw = g.measureText(label).width;
+        const padX = 10 * s + 2;
+        const boxH = fs + 12 * s;
+        const bounce = Math.sin(now * 0.006) * 3;
+        const by = fl.y + fl.bandH / 2 + 24 * s + bounce;
+        g.fillStyle = C.amber;
+        rr(g, fl.x - tw / 2 - padX, by - boxH / 2, tw + padX * 2, boxH, 6 * s);
+        g.fill();
+        g.strokeStyle = C.curbWhite;
+        g.lineWidth = 2;
+        g.stroke();
+        g.fillStyle = '#1a1206';
+        g.fillText(label, fl.x, by + 0.5);
+
+        // Стрелка вверх, к линии
+        g.fillStyle = C.amber;
+        g.strokeStyle = C.curbWhite;
+        g.lineWidth = 1.5;
+        const ay = by - boxH / 2 - 4;
+        g.beginPath();
+        g.moveTo(fl.x - 7, ay);
+        g.lineTo(fl.x + 7, ay);
+        g.lineTo(fl.x, ay - 10);
+        g.closePath();
+        g.fill();
+        g.stroke();
+
+        g.restore();
+        g.textAlign = 'start';
+        g.textBaseline = 'alphabetic';
+    }
+
+    // ---------- Подсказка после третьей точки ----------
+    function drawFinishHint(g, now) {
+        if (gameState.status !== 'running' || !finishArmed()) return;
+        const { cx, cy, L, R } = getTrackCenter();
+        const s = track.s;
+        const halfL = L / 2;
+        const text = 'Пересеки финишную линию';
+        const pulse = 0.5 + 0.5 * Math.sin(now * 0.005);
+
+        let fs = Math.max(11, 16 * s);
+        g.font = '800 ' + fs + 'px system-ui, "Segoe UI", Arial, sans-serif';
+        let tw = g.measureText(text).width;
+        const padX = 14 * s + 6;
+        const maxW = Math.max(150, (halfL + R - 52 * s) * 2 * 0.9);
+        if (tw + padX * 2 > maxW) {
+            fs = Math.max(9, fs * (maxW - padX * 2) / tw);
+            g.font = '800 ' + fs + 'px system-ui, "Segoe UI", Arial, sans-serif';
+            tw = g.measureText(text).width;
+        }
+        const boxW = tw + padX * 2;
+        const boxH = fs + 18 * s + 6;
+        const bx = cx - boxW / 2, by = cy - boxH / 2;
+
+        g.save();
+        g.fillStyle = 'rgba(0,0,0,0.35)';
+        rr(g, bx + 3, by + 4, boxW, boxH, 10 * s + 3);
+        g.fill();
+
+        const bg = g.createLinearGradient(bx, by, bx, by + boxH);
+        bg.addColorStop(0, 'rgba(23,28,36,0.96)');
+        bg.addColorStop(1, 'rgba(11,14,19,0.96)');
+        g.fillStyle = bg;
+        rr(g, bx, by, boxW, boxH, 10 * s + 3);
+        g.fill();
+        g.strokeStyle = 'rgba(255,194,51,' + (0.55 + pulse * 0.4).toFixed(3) + ')';
+        g.lineWidth = 2;
+        g.stroke();
+
+        g.fillStyle = C.amber;
+        rr(g, bx, by, 4, boxH, 2);
+        g.fill();
+
+        g.fillStyle = C.amber;
+        g.textAlign = 'center';
+        g.textBaseline = 'middle';
+        g.fillText(text, cx + 2, cy + 0.5);
+
+        // Стрелка вверх, к финишной линии
+        const bounce = Math.sin(now * 0.006) * 3;
+        const ay = by - 8 * s - 4 - bounce;
+        g.fillStyle = C.amber;
+        g.strokeStyle = C.curbWhite;
+        g.lineWidth = 1.5;
+        g.beginPath();
+        g.moveTo(cx - 8, ay + 9);
+        g.lineTo(cx + 8, ay + 9);
+        g.lineTo(cx, ay);
+        g.closePath();
+        g.fill();
+        g.stroke();
+
+        g.restore();
+        g.textAlign = 'start';
+        g.textBaseline = 'alphabetic';
+    }
+
     // ---------- Отрисовка автомобиля ----------
     function drawCar(g, now) {
         const { L, W } = carSize();
@@ -901,7 +1164,6 @@
         g.translate(car.x, car.y);
         g.rotate(car.angle);
 
-        // Мягкая тень
         const sh = g.createRadialGradient(3 * s, 4 * s, 0, 3 * s, 4 * s, L * 0.7);
         sh.addColorStop(0, 'rgba(0,0,0,0.40)');
         sh.addColorStop(1, 'rgba(0,0,0,0)');
@@ -910,7 +1172,6 @@
         g.ellipse(3 * s, 4 * s, L * 0.7, W * 0.95, 0, 0, TAU);
         g.fill();
 
-        // Колёса (передние поворачиваются)
         const wheelL = 9 * s, wheelW = 5 * s;
         const wy = W * 0.5 + 1.5 * s;
         for (const side of [-1, 1]) {
@@ -928,7 +1189,6 @@
             g.restore();
         }
 
-        // Кузов
         const body = g.createLinearGradient(0, -W / 2, 0, W / 2);
         body.addColorStop(0, '#ff6a52');
         body.addColorStop(0.5, '#e03a26');
@@ -940,17 +1200,14 @@
         g.strokeStyle = 'rgba(0,0,0,0.45)';
         g.stroke();
 
-        // Гоночная полоса
         g.fillStyle = 'rgba(244,239,230,0.9)';
         rr(g, -L / 2 + 3 * s, -1.6 * s, L - 6 * s, 3.2 * s, 1.5 * s);
         g.fill();
 
-        // Крыша
         g.fillStyle = '#7e1a10';
         rr(g, -L * 0.18, -W * 0.36, L * 0.34, W * 0.72, 3 * s);
         g.fill();
 
-        // Лобовое стекло
         const glass = g.createLinearGradient(L * 0.16, 0, L * 0.30, 0);
         glass.addColorStop(0, '#9fd8ff');
         glass.addColorStop(1, '#2b6f9e');
@@ -969,7 +1226,6 @@
         g.lineTo(L * 0.27, -W * 0.22);
         g.stroke();
 
-        // Заднее стекло
         g.fillStyle = '#2b6f9e';
         g.beginPath();
         g.moveTo(-L * 0.18, -W * 0.32);
@@ -979,17 +1235,14 @@
         g.closePath();
         g.fill();
 
-        // Боковые стёкла
         g.fillStyle = 'rgba(159,216,255,0.7)';
         g.fillRect(-L * 0.12, -W * 0.42, L * 0.2, 2 * s);
         g.fillRect(-L * 0.12, W * 0.42 - 2 * s, L * 0.2, 2 * s);
 
-        // Зеркала
         g.fillStyle = '#a8210f';
         rr(g, L * 0.10, -W / 2 - 2.5 * s, 3.5 * s, 2.5 * s, 1 * s); g.fill();
         rr(g, L * 0.10, W / 2, 3.5 * s, 2.5 * s, 1 * s); g.fill();
 
-        // Фары + свечение
         const lit = car.speed > 0.2;
         for (const side of [-1, 1]) {
             const hy = side * (W / 2 - 4.5 * s);
@@ -1013,7 +1266,7 @@
         g.restore();
     }
 
-    // ---------- Отрисовка призрака (полупрозрачная копия) ----------
+    // ---------- Отрисовка призрака ----------
     function drawGhostCar(g, x, y, angle, alpha) {
         const { L, W } = carSize();
         const s = track.s;
@@ -1022,7 +1275,6 @@
         g.rotate(angle);
         g.globalAlpha = alpha;
 
-        // Призрачное свечение
         const glow = g.createRadialGradient(0, 0, 0, 0, 0, L * 0.85);
         glow.addColorStop(0, 'rgba(55,182,255,0.30)');
         glow.addColorStop(1, 'rgba(55,182,255,0)');
@@ -1031,7 +1283,6 @@
         g.arc(0, 0, L * 0.85, 0, TAU);
         g.fill();
 
-        // Колёса
         const wheelL = 9 * s, wheelW = 5 * s, wy = W * 0.5 + 1.5 * s;
         g.fillStyle = 'rgba(20,40,60,0.9)';
         for (const side of [-1, 1]) {
@@ -1039,7 +1290,6 @@
             rr(g, L * 0.30 - wheelL / 2, side * wy - wheelW / 2, wheelL, wheelW, 2 * s); g.fill();
         }
 
-        // Кузов
         const body = g.createLinearGradient(0, -W / 2, 0, W / 2);
         body.addColorStop(0, '#7fd4ff');
         body.addColorStop(0.5, '#37b6ff');
@@ -1051,17 +1301,14 @@
         g.strokeStyle = 'rgba(200,240,255,0.9)';
         g.stroke();
 
-        // Полоса
         g.fillStyle = 'rgba(244,239,230,0.7)';
         rr(g, -L / 2 + 3 * s, -1.6 * s, L - 6 * s, 3.2 * s, 1.5 * s);
         g.fill();
 
-        // Крыша
         g.fillStyle = 'rgba(20,90,140,0.9)';
         rr(g, -L * 0.18, -W * 0.36, L * 0.34, W * 0.72, 3 * s);
         g.fill();
 
-        // Лобовое стекло
         g.fillStyle = 'rgba(200,240,255,0.85)';
         g.beginPath();
         g.moveTo(L * 0.16, -W * 0.34);
@@ -1071,7 +1318,6 @@
         g.closePath();
         g.fill();
 
-        // Заднее стекло
         g.beginPath();
         g.moveTo(-L * 0.18, -W * 0.32);
         g.lineTo(-L * 0.30, -W * 0.24);
@@ -1080,7 +1326,6 @@
         g.closePath();
         g.fill();
 
-        // Фары
         g.fillStyle = 'rgba(220,245,255,0.95)';
         for (const side of [-1, 1]) {
             const hy = side * (W / 2 - 4.5 * s);
@@ -1103,7 +1348,6 @@
 
         ctx.drawImage(world, 0, 0, viewW, viewH);
 
-        // Облачные тени
         for (const c of clouds) {
             const cg = ctx.createRadialGradient(c.x, c.y, 0, c.x, c.y, c.r);
             cg.addColorStop(0, 'rgba(10,20,12,0.10)');
@@ -1115,9 +1359,9 @@
         }
 
         ctx.drawImage(skid, 0, 0, viewW, viewH);
+        drawFinishLine(ctx, now);
         drawCheckpoints(ctx, now);
 
-        // Призрак лучшего круга: только визуализация, не влияет на игрока
         if (gameState.status === 'running' && ghost) {
             const gs = ghostStateAt(gameState.elapsed);
             if (gs) {
@@ -1131,6 +1375,7 @@
 
         drawCar(ctx, now);
         drawParticles(ctx);
+        drawFinishHint(ctx, now);
 
         ctx.restore();
     }
@@ -1184,8 +1429,10 @@
         requestAnimationFrame(loop);
     }
 
-    // ---------- Инициализация: все объявления выше ----------
+    // ---------- Инициализация ----------
     buildTextures();
+    migrateStorage();
+    loadBest();
     loadGhost();
     resize();
     resetCar();

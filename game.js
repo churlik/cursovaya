@@ -1,8 +1,10 @@
 /* ============================================================
    APEX — гоночная аркада с видом сверху
-   Логика сохранена: овальная трасса, границы дороги, замедление
-   на обочине, стрелки + WASD (KeyboardEvent.code), диагональ
-   без прироста скорости, последовательные контрольные точки.
+   Сохранено: овальная трасса, границы дороги, замедление на
+   обочине, стрелки + WASD (KeyboardEvent.code), диагональ без
+   прироста скорости, последовательные контрольные точки.
+   Добавлено: призрак лучшего круга (запись, сохранение рекорда,
+   полупрозрачное воспроизведение, независимость от игрока).
    ============================================================ */
 (() => {
     'use strict';
@@ -108,6 +110,15 @@
         const v = localStorage.getItem('apex.best');
         if (v !== null && isFinite(parseFloat(v))) best = parseFloat(v);
     } catch (e) { /* приватный режим — рекорд не сохраняем */ }
+
+    // ---------- Призрак лучшего круга ----------
+    const GHOST_KEY = 'apex.ghost';
+    const RECORD_INTERVAL = 1 / 30;   // частота записи маршрута, с
+    const RECORD_MAX = 6000;          // защита от бесконечной записи
+    let ghost = null;                 // { time, samples:[{t,nx,ny,a}] }
+    let recording = [];               // запись текущего заезда
+    let recordAccum = 0;
+    let ghostIdx = 0;                 // курсор воспроизведения
 
     // ---------- Ввод ----------
     const keys = Object.create(null);
@@ -322,7 +333,7 @@
         const curb = track.curb;
         const s = track.s;
 
-        // Трава + солнечные пятна + виньетка
+        // Трава + солнечные пятна
         g.fillStyle = grassPat;
         g.fillRect(0, 0, viewW, viewH);
         const rnd = mulberry32(99);
@@ -598,7 +609,9 @@
     function syncHUD() {
         const shown = gameState.status === 'finished' ? gameState.finalTime : gameState.elapsed;
         setText(el.time, 'time', formatTime(shown));
-        setText(el.best, 'best', best !== null ? 'Рекорд: ' + formatTime(best) : 'Рекорд: —');
+        const bestText = ghost ? 'Призрак: ' + formatTime(ghost.time)
+            : (best !== null ? 'Рекорд: ' + formatTime(best) : 'Рекорд: —');
+        setText(el.best, 'best', bestText);
         setText(el.cp, 'cp', checkpointsPassed + '/3');
         setText(el.cpHint, 'hint', checkpointsPassed < 3 ? 'Следующая: ' + (checkpointsPassed + 1) : 'Все точки пройдены');
         const statusText = gameState.status === 'running' ? 'Заезд · держи направление'
@@ -615,6 +628,61 @@
         });
     }
 
+    // ---------- Призрак: запись, хранение, воспроизведение ----------
+    function loadGhost() {
+        try {
+            const raw = localStorage.getItem(GHOST_KEY);
+            if (!raw) return;
+            const data = JSON.parse(raw);
+            if (data && Array.isArray(data.samples) && data.samples.length >= 2 && isFinite(data.time)) {
+                const ok = data.samples.every(s =>
+                    isFinite(s.t) && isFinite(s.nx) && isFinite(s.ny) && isFinite(s.a));
+                if (ok) ghost = data;
+            }
+        } catch (e) { ghost = null; }
+    }
+
+    function saveGhost() {
+        try {
+            localStorage.setItem(GHOST_KEY, JSON.stringify(ghost));
+        } catch (e) { /* хранилище недоступно — призрак остаётся в памяти сессии */ }
+    }
+
+    // Координаты нормализуются относительно центра и масштаба трассы,
+    // чтобы призрак корректно воспроизводился после изменения размера окна.
+    function captureSample(t) {
+        const { cx, cy } = getTrackCenter();
+        const s = track.s;
+        return {
+            t: Math.round(t * 1000) / 1000,
+            nx: Math.round(((car.x - cx) / s) * 100) / 100,
+            ny: Math.round(((car.y - cy) / s) * 100) / 100,
+            a: Math.round(car.angle * 1000) / 1000
+        };
+    }
+
+    function ghostStateAt(t) {
+        if (!ghost || !Array.isArray(ghost.samples) || ghost.samples.length < 2) return null;
+        const samples = ghost.samples;
+        const n = samples.length;
+        ghostIdx = clamp(ghostIdx, 0, n - 2);
+        if (t <= samples[0].t) ghostIdx = 0;
+        while (ghostIdx < n - 2 && samples[ghostIdx + 1].t <= t) ghostIdx++;
+        const last = samples[n - 1];
+        if (t >= last.t) return { nx: last.nx, ny: last.ny, a: last.a };
+        const s0 = samples[ghostIdx], s1 = samples[ghostIdx + 1];
+        const span = s1.t - s0.t;
+        const u = span > 0 ? clamp((t - s0.t) / span, 0, 1) : 0;
+        let da = s1.a - s0.a;
+        while (da > Math.PI) da -= TAU;
+        while (da < -Math.PI) da += TAU;
+        return {
+            nx: s0.nx + (s1.nx - s0.nx) * u,
+            ny: s0.ny + (s1.ny - s0.ny) * u,
+            a: s0.a + da * u
+        };
+    }
+
     // ---------- Старт / финиш ----------
     function startRace() {
         ensureAudio();
@@ -627,6 +695,9 @@
         rings.length = 0;
         shake = 0;
         clearSkid();
+        recording = [captureSample(0)];
+        recordAccum = 0;
+        ghostIdx = 0;
         gameState.status = 'running';
         gameState.startTime = performance.now();
         gameState.elapsed = 0;
@@ -640,10 +711,13 @@
     function finishRace() {
         gameState.status = 'finished';
         gameState.finalTime = gameState.elapsed;
+        recording.push(captureSample(gameState.finalTime));
         let record = false;
         if (best === null || gameState.finalTime < best) {
             best = gameState.finalTime;
             record = true;
+            ghost = { time: gameState.finalTime, samples: recording.slice() };
+            saveGhost();
             try { localStorage.setItem('apex.best', String(best)); } catch (e) { /* ignore */ }
         }
         el.finishTime.textContent = formatTime(gameState.finalTime);
@@ -732,6 +806,12 @@
         car.y += Math.sin(car.angle) * car.speed * f;
 
         if (gameState.status === 'running') {
+            // Запись маршрута для призрака (положение + направление + время)
+            recordAccum += dtSec;
+            if (recordAccum >= RECORD_INTERVAL && recording.length < RECORD_MAX) {
+                recordAccum = 0;
+                recording.push(captureSample(gameState.elapsed));
+            }
             if (!onRoad && car.speed > 1.2) {
                 dustClock += f;
                 if (dustClock > 3) { dustClock = 0; spawnDust(car.x, car.y); }
@@ -834,11 +914,9 @@
         const wheelL = 9 * s, wheelW = 5 * s;
         const wy = W * 0.5 + 1.5 * s;
         for (const side of [-1, 1]) {
-            // заднее
             g.fillStyle = '#14181d';
             rr(g, -L * 0.30 - wheelL / 2, side * wy - wheelW / 2, wheelL, wheelW, 2 * s);
             g.fill();
-            // переднее
             g.save();
             g.translate(L * 0.30, side * wy);
             g.rotate(car.steer * 0.6);
@@ -927,9 +1005,86 @@
             g.fillStyle = '#fff3c4';
             rr(g, L / 2 - 4 * s, hy - 1.5 * s, 3.5 * s, 3 * s, 1 * s);
             g.fill();
-            // Задние огни
             g.fillStyle = lit ? '#ff3b30' : '#7d1010';
             rr(g, -L / 2 + 1 * s, hy - 1.5 * s, 2.5 * s, 3 * s, 1 * s);
+            g.fill();
+        }
+
+        g.restore();
+    }
+
+    // ---------- Отрисовка призрака (полупрозрачная копия) ----------
+    function drawGhostCar(g, x, y, angle, alpha) {
+        const { L, W } = carSize();
+        const s = track.s;
+        g.save();
+        g.translate(x, y);
+        g.rotate(angle);
+        g.globalAlpha = alpha;
+
+        // Призрачное свечение
+        const glow = g.createRadialGradient(0, 0, 0, 0, 0, L * 0.85);
+        glow.addColorStop(0, 'rgba(55,182,255,0.30)');
+        glow.addColorStop(1, 'rgba(55,182,255,0)');
+        g.fillStyle = glow;
+        g.beginPath();
+        g.arc(0, 0, L * 0.85, 0, TAU);
+        g.fill();
+
+        // Колёса
+        const wheelL = 9 * s, wheelW = 5 * s, wy = W * 0.5 + 1.5 * s;
+        g.fillStyle = 'rgba(20,40,60,0.9)';
+        for (const side of [-1, 1]) {
+            rr(g, -L * 0.30 - wheelL / 2, side * wy - wheelW / 2, wheelL, wheelW, 2 * s); g.fill();
+            rr(g, L * 0.30 - wheelL / 2, side * wy - wheelW / 2, wheelL, wheelW, 2 * s); g.fill();
+        }
+
+        // Кузов
+        const body = g.createLinearGradient(0, -W / 2, 0, W / 2);
+        body.addColorStop(0, '#7fd4ff');
+        body.addColorStop(0.5, '#37b6ff');
+        body.addColorStop(1, '#1f7fd6');
+        g.fillStyle = body;
+        rr(g, -L / 2, -W / 2, L, W, 5 * s);
+        g.fill();
+        g.lineWidth = 1.5;
+        g.strokeStyle = 'rgba(200,240,255,0.9)';
+        g.stroke();
+
+        // Полоса
+        g.fillStyle = 'rgba(244,239,230,0.7)';
+        rr(g, -L / 2 + 3 * s, -1.6 * s, L - 6 * s, 3.2 * s, 1.5 * s);
+        g.fill();
+
+        // Крыша
+        g.fillStyle = 'rgba(20,90,140,0.9)';
+        rr(g, -L * 0.18, -W * 0.36, L * 0.34, W * 0.72, 3 * s);
+        g.fill();
+
+        // Лобовое стекло
+        g.fillStyle = 'rgba(200,240,255,0.85)';
+        g.beginPath();
+        g.moveTo(L * 0.16, -W * 0.34);
+        g.lineTo(L * 0.30, -W * 0.26);
+        g.lineTo(L * 0.30, W * 0.26);
+        g.lineTo(L * 0.16, W * 0.34);
+        g.closePath();
+        g.fill();
+
+        // Заднее стекло
+        g.beginPath();
+        g.moveTo(-L * 0.18, -W * 0.32);
+        g.lineTo(-L * 0.30, -W * 0.24);
+        g.lineTo(-L * 0.30, W * 0.24);
+        g.lineTo(-L * 0.18, W * 0.32);
+        g.closePath();
+        g.fill();
+
+        // Фары
+        g.fillStyle = 'rgba(220,245,255,0.95)';
+        for (const side of [-1, 1]) {
+            const hy = side * (W / 2 - 4.5 * s);
+            rr(g, L / 2 - 4 * s, hy - 1.5 * s, 3.5 * s, 3 * s, 1 * s);
             g.fill();
         }
 
@@ -961,6 +1116,19 @@
 
         ctx.drawImage(skid, 0, 0, viewW, viewH);
         drawCheckpoints(ctx, now);
+
+        // Призрак лучшего круга: только визуализация, не влияет на игрока
+        if (gameState.status === 'running' && ghost) {
+            const gs = ghostStateAt(gameState.elapsed);
+            if (gs) {
+                const { cx, cy } = getTrackCenter();
+                const gx = cx + gs.nx * track.s;
+                const gy = cy + gs.ny * track.s;
+                const alpha = 0.45 + Math.sin(now * 0.004) * 0.06;
+                drawGhostCar(ctx, gx, gy, gs.a, alpha);
+            }
+        }
+
         drawCar(ctx, now);
         drawParticles(ctx);
 
@@ -1018,6 +1186,7 @@
 
     // ---------- Инициализация: все объявления выше ----------
     buildTextures();
+    loadGhost();
     resize();
     resetCar();
     syncHUD();
